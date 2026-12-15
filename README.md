@@ -6,8 +6,9 @@ has no runtime package dependencies.
 
 [pub.dev](https://pub.dev/packages/kafka_client) · [API reference](https://pub.dev/documentation/kafka_client/latest/) · [Examples](https://github.com/Livnium/kafka_client/tree/v1.0.0/example) · [Report an issue](https://github.com/Livnium/kafka_client/issues)
 
-**Version 1.0.0** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
+**Version 1.0.1** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
 tested Dart SDKs are 3.2.6 and 3.12.0. The package declares `^3.2.6`.
+This documentation update keeps the client code and examples from 1.0.0.
 The [v1 support contract](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_V1_SCOPE.md)
 defines the stable API and the limits of that testing.
 
@@ -244,7 +245,7 @@ Fetch recovery requires both TLS and `allowTlsBootstrapFallback: true`.
 
 ### Run the secure examples
 
-From a [source checkout](https://github.com/Livnium/kafka_client/tree/v1.0.0),
+From a [source checkout](https://github.com/Livnium/kafka_client),
 run `dart pub get`. Set `KAFKA_HOST` and `KAFKA_TOPIC` to a TLS broker and a
 dedicated, pre-created topic. `KAFKA_PORT` defaults to `9093`. Set
 `KAFKA_CA_FILE` to trust only a custom CA. For SASL PLAIN, supply both

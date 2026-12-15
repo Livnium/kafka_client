@@ -1,3 +1,12 @@
+## 1.0.1
+
+- Add a README quickstart that installs the package, writes a record and
+  reads it back. Document the settings for the TLS and checkpoint examples.
+- Clarify how Fetch handles an incomplete final batch and which TLS and
+  consumer group features are experimental.
+- This documentation release keeps the 1.0.0 client code, public API,
+  dependencies and platform support unchanged.
+
 ## 1.0.0
 
 - Stabilize the native client API on Linux x64 with Dart 3.2.6 or 3.12.0
