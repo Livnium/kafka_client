@@ -1,3 +1,15 @@
+## 1.0.4
+
+- Speed up CRC32C checks and variable-length integer encoding in pure Dart.
+  Reduce buffer copies when writing and reading record batches. Decoded records
+  remain immutable and complete batches still undergo CRC validation.
+- Reuse confirmed partition leaders for acknowledged writes for up to one
+  second from the start of discovery. A leader change can cause a write to
+  fail during this window. The client reports the error without replaying the
+  write and rediscovers the leader on the next call. Writes with `acks=0`
+  always use fresh discovery.
+- Keep the public API, SDK constraints and runtime dependencies unchanged.
+
 ## 1.0.3
 
 - Highlight the pure Dart Kafka wire protocol implementation and zero runtime

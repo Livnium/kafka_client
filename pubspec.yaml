@@ -1,6 +1,6 @@
 name: kafka_client
 description: Pure Dart Apache Kafka client with zero runtime package dependencies. Connect directly to brokers without FFI, a JVM or a proxy.
-version: 1.0.3
+version: 1.0.4
 repository: https://github.com/Livnium/kafka_client
 issue_tracker: https://github.com/Livnium/kafka_client/issues
 topics:

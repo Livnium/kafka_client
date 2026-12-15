@@ -1,6 +1,7 @@
 import 'dart:async';
 import 'dart:io';
 import 'dart:math';
+import 'dart:typed_data';
 import 'api/abstract/kafka_request.dart';
 import 'api/request/api0_produce_request.dart';
 import 'api/request/api1_fetch_request.dart';
@@ -13,7 +14,7 @@ import 'api/response/api2_list_offsets_response.dart';
 import 'api/response/api18_api_versions_response.dart';
 import 'api/response/api3_metadata_response.dart';
 import 'broker/broker.dart';
-import 'codec/byte_reader.dart';
+import 'codec/frame_buffer.dart';
 import 'codec/record_batch.dart';
 import 'security/security.dart';
 import 'security/sasl_requests.dart';
@@ -85,6 +86,7 @@ class KafkaClient {
   final Map<RawSocket, Completer<RawSecureSocket>> _tlsHandshakes = {};
   final Map<int, _Pending> _pending = {};
   final Map<_Connection, Future<ApiVersionsResponse>> _versions = {};
+  final _produceRoutes = <(String, int), _ProduceRoute>{};
   final Expando<bool> _sentRequests = Expando<bool>('sent Kafka requests');
   final Random _jitter = Random();
   final CloseWaitGroup _retryWaits = CloseWaitGroup();
@@ -175,10 +177,11 @@ class KafkaClient {
   /// Experimental low-level single-use request. No retries or leader discovery.
   /// `acks=0` means local flush only. Canceling cannot retract sent records.
   Future<dynamic> send(KafkaRequest request,
-          {Broker? broker, KafkaCancellationToken? cancellationToken}) =>
-      _enqueue(request,
-          broker: broker ?? brokers.first,
-          cancellationToken: cancellationToken);
+      {Broker? broker, KafkaCancellationToken? cancellationToken}) {
+    if (request is MetadataRequest) _produceRoutes.clear();
+    return _enqueue(request,
+        broker: broker ?? brokers.first, cancellationToken: cancellationToken);
+  }
 
   Future<dynamic> _enqueue(KafkaRequest request,
       {required Broker broker,
@@ -206,8 +209,7 @@ class KafkaClient {
     List<int> bytes;
     try {
       bytes = request.toBytes();
-      if (bytes.length < 4 ||
-          KafkaBytesReader.fromBytes(bytes).readInt32() != bytes.length - 4) {
+      if (bytes.length < 4 || _frameInt32(bytes) != bytes.length - 4) {
         throw FormatException('Invalid request frame length');
       }
       if (bytes.length - 4 > maxFrameBytes) {
@@ -670,27 +672,53 @@ class KafkaClient {
     }
   }
 
+  // Read only the prefix, even for multi-megabyte requests.
+  static int _frameInt32(List<int> bytes) {
+    final data =
+        bytes is Uint8List ? bytes : Uint8List.fromList(bytes.sublist(0, 4));
+    return ByteData.sublistView(data, 0, 4).getInt32(0);
+  }
+
   void _receive(_Connection c, List<int> bytes) {
     if (c.closed) return;
     if (_bufferedBytes + bytes.length > maxBufferedResponseBytes) {
       _disconnect(c, KafkaResourceLimitException('buffered response bytes'));
       return;
     }
-    c.buffer.addAll(bytes);
-    _bufferedBytes += bytes.length;
+    final data = bytes is Uint8List ? bytes : Uint8List.fromList(bytes);
     var offset = 0;
     try {
-      while (c.buffer.length - offset >= 4) {
-        final size =
-            KafkaBytesReader.fromBytes(c.buffer.sublist(offset, offset + 4))
-                .readInt32();
-        if (size < 4 || size > maxFrameBytes) {
-          throw FormatException('Invalid response frame size: $size');
+      while (offset < data.length && !c.closed) {
+        // Accumulate only a split prefix or body. Never allocate the size
+        // advertised by a peer until the bytes have actually arrived.
+        final target = c.frameSize ?? 4;
+        final count = min(target - c.buffer.length, data.length - offset);
+        final part = count == data.length
+            ? data
+            : Uint8List.sublistView(data, offset, offset + count);
+        offset += count;
+        _bufferedBytes += count;
+        final Uint8List frame;
+        if (count == target) {
+          // A caller-supplied parser may retain or mutate its response.
+          // Isolate it from the remainder of a coalesced socket read.
+          frame = c.frameSize == null ? part : Uint8List.fromList(part);
+        } else {
+          c.buffer.add(part);
+          if (c.buffer.length < target) break;
+          frame = c.buffer.takeBytes();
         }
-        if (c.buffer.length - offset - 4 < size) break;
-        final frame = c.buffer.sublist(offset + 4, offset + 4 + size);
-        offset += size + 4;
-        final id = KafkaBytesReader.fromBytes(frame).readInt32();
+        if (c.frameSize == null) {
+          final size = _frameInt32(frame);
+          c.frameSize = size;
+          if (size < 4 || size > maxFrameBytes) {
+            throw FormatException('Invalid response frame size: $size');
+          }
+          continue;
+        }
+        c.frameSize = null;
+        _bufferedBytes -= target + 4;
+        final id = _frameInt32(frame);
         final p = _pending[id];
         if (p == null) continue;
         if (!identical(p.connection, c)) {
@@ -701,10 +729,6 @@ class KafkaClient {
         } catch (e, st) {
           _completeError(p, e, st);
         }
-      }
-      if (offset > 0) {
-        c.buffer.removeRange(0, offset);
-        _bufferedBytes -= offset;
       }
     } catch (e, st) {
       _disconnect(c, e, st);
@@ -757,8 +781,11 @@ class KafkaClient {
   void _disconnect(_Connection c, Object error, [StackTrace? st]) {
     if (c.closed) return;
     c.closed = true;
+    // Never carry a previously confirmed route across a socket replacement.
+    _produceRoutes.clear();
     c.socket.destroy();
-    _bufferedBytes -= c.buffer.length;
+    _bufferedBytes -= c.buffer.length + (c.frameSize == null ? 0 : 4);
+    c.frameSize = null;
     c.buffer.clear();
     if (identical(_liveConnections[c.key], c)) {
       _liveConnections.remove(c.key);
@@ -871,6 +898,7 @@ class KafkaClient {
   Future<MetadataResponse> metadata([Set<String>? topics]) async {
     if (_closed) throw StateError('KafkaClient is closed');
     final snapshot = topics == null ? null : Set<String>.unmodifiable(topics);
+    _produceRoutes.clear();
     return _safeRetry(() => _metadataOnce(snapshot));
   }
 
@@ -1123,7 +1151,10 @@ class KafkaClient {
   }
 
   Future<Broker> _leader(String topic, int partition,
-      {_TlsFetchRecoveryState? recovery}) async {
+      {_TlsFetchRecoveryState? recovery, bool forProduce = false}) async {
+    // Fetch and ListOffsets always discover independently. Discard any
+    // older write route for the partition they are refreshing.
+    if (!forProduce) _produceRoutes.remove((topic, partition));
     final m = await _metadataOnce({topic}, recovery: recovery);
     // Routing identities must be unique. Never pick whichever duplicate was
     // listed first, even if only one duplicate advertises a usable endpoint.
@@ -1178,6 +1209,11 @@ class KafkaClient {
   /// timeout, not a client or overall-operation deadline. Only the pre-send
   /// leader lookup may be retried.
   ///
+  /// Acknowledged writes may reuse a confirmed partition leader for up to
+  /// one second from discovery. A leader change can reject a write during
+  /// that window. The error reaches the caller and the next call rediscovers
+  /// the leader. With `acks=0` each call performs fresh discovery.
+  ///
   /// Invalid scalar bounds or empty records fail before leader discovery.
   /// Partition and timeout use nonnegative signed INT32 bounds.
   /// The record list is copied before discovery; later caller mutations do not
@@ -1198,42 +1234,76 @@ class KafkaClient {
           'Invalid produce records, partition, acknowledgments, or timeout');
     }
     final recordSnapshot = List<KafkaRecord>.unmodifiable(records);
-    final broker = await _safeRetry(() => _leader(topic, partition));
-    final result = await _sendChecked(
-        broker,
-        0,
-        3,
-        ProduceRequest(acks: acks, timeoutMs: timeoutMs, topicData: [
-          TopicData(name: topic, partitions: [
-            PartitionData(index: partition, records: recordSnapshot)
-          ])
-        ])) as ProduceResponse?;
-    if (result != null) {
-      if (result.responses.length != 1 ||
-          result.responses.single.name != topic ||
-          result.responses.single.partitionResponses.length != 1 ||
-          result.responses.single.partitionResponses.single.index !=
-              partition) {
-        throw FormatException(
-            'Produce response does not match requested partition');
+    final key = (topic, partition);
+    final route = _produceRoute(key, acks);
+    try {
+      final broker = route?.confirmed ??
+          await _safeRetry<Broker>(
+              () => _leader(topic, partition, forProduce: true));
+      final result = await _sendChecked(
+          broker,
+          0,
+          3,
+          ProduceRequest(acks: acks, timeoutMs: timeoutMs, topicData: [
+            TopicData(name: topic, partitions: [
+              PartitionData(index: partition, records: recordSnapshot)
+            ])
+          ])) as ProduceResponse?;
+      if (result != null) {
+        _validateProduceResponse(result, topic, partition);
+        route?.confirmed = broker;
       }
-      for (final t in result.responses) {
-        for (final p in t.partitionResponses) {
-          if (p.errorCode != 0) {
-            throw KafkaBrokerException(p.errorCode, 'produce');
-          }
-          // This is a broker acknowledgement for a nonempty batch. The -1
-          // unavailable-offset sentinel is valid on errors, not this success.
-          if (p.baseOffset < 0) {
-            throw FormatException('Invalid successful Produce base offset');
-          }
+      return result;
+    } catch (_) {
+      _produceRoutes.remove(key);
+      rethrow;
+    }
+  }
+
+  _ProduceRoute? _produceRoute((String, int) key, int acks) {
+    if (acks == 0) {
+      _produceRoutes.remove(key);
+      return null;
+    }
+    final existing = _produceRoutes[key];
+    if (existing != null &&
+        existing.confirmed != null &&
+        existing.age.elapsed < const Duration(seconds: 1)) {
+      return existing;
+    }
+    // Reserve a slot before awaiting discovery. Only a validated ack can
+    // confirm it. A late ack cannot reinsert an invalidated or evicted slot.
+    _produceRoutes.remove(key);
+    if (_produceRoutes.length >= 128) {
+      _produceRoutes.remove(_produceRoutes.keys.first);
+    }
+    return _produceRoutes[key] = _ProduceRoute();
+  }
+
+  static void _validateProduceResponse(
+      ProduceResponse result, String topic, int partition) {
+    if (result.responses.length != 1 ||
+        result.responses.single.name != topic ||
+        result.responses.single.partitionResponses.length != 1 ||
+        result.responses.single.partitionResponses.single.index != partition) {
+      throw FormatException(
+          'Produce response does not match requested partition');
+    }
+    for (final t in result.responses) {
+      for (final p in t.partitionResponses) {
+        if (p.errorCode != 0) {
+          throw KafkaBrokerException(p.errorCode, 'produce');
+        }
+        // This is a broker acknowledgement for a nonempty batch. The -1
+        // unavailable-offset sentinel is valid on errors, not this success.
+        if (p.baseOffset < 0) {
+          throw FormatException('Invalid successful Produce base offset');
         }
       }
-      if (result.throttleTimeMs < 0) {
-        throw FormatException('Invalid successful Produce throttle duration');
-      }
     }
-    return result;
+    if (result.throttleTimeMs < 0) {
+      throw FormatException('Invalid successful Produce throttle duration');
+    }
   }
 
   /// Explicitly looks up one partition's earliest or latest position.
@@ -1541,6 +1611,7 @@ class KafkaClient {
 
   Future<void> _close() async {
     _closed = true;
+    _produceRoutes.clear();
     final stoppingStableReads = _stableScopes.toList();
     for (final scope in stoppingStableReads) {
       scope.stop(StateError('KafkaClient is closed'));
@@ -1737,10 +1808,17 @@ class _StableOffsetScope {
   }
 }
 
+class _ProduceRoute {
+  final Stopwatch age = Stopwatch()..start();
+  Broker? confirmed;
+}
+
 class _Connection {
   final String key;
   final KafkaTransport socket;
-  final List<int> buffer = [];
+  // A null size means the next four bytes are the frame length prefix.
+  int? frameSize;
+  final KafkaFrameBuffer buffer = KafkaFrameBuffer();
   Future<void> flush = Future.value();
   bool closed = false;
   bool established = false;

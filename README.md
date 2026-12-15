@@ -11,9 +11,10 @@ next offset on the broker.
 
 [pub.dev](https://pub.dev/packages/kafka_client) · [API reference](https://pub.dev/documentation/kafka_client/latest/) · [Examples](https://github.com/Livnium/kafka_client/tree/v1.0.0/example) · [Report an issue](https://github.com/Livnium/kafka_client/issues)
 
-**Version 1.0.3** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
+**Version 1.0.4** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
 tested Dart SDKs are 3.2.6 and 3.12.0. The package declares `^3.2.6`.
-This documentation update keeps the client code and examples from 1.0.0.
+This release speeds up record encoding and decoding and reduces metadata
+requests for repeated writes to the same partition.
 The [v1 support contract](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_V1_SCOPE.md)
 defines the stable API and the limits of that testing.
 
@@ -290,6 +291,12 @@ for commit outcomes and recovery limits.
   complete batch. A truncated response frame, malformed batch header or CRC
   failure in a complete batch still fails the read. Control records are
   filtered out.
+- With `acks=1` or `acks=-1`, repeated writes can reuse a confirmed leader
+  for the same topic and partition for up to one second from the start of
+  discovery. The client keeps at most 128 routes. A leader change can cause
+  a write to fail during that window. The error reaches the caller, and the
+  next call looks up the leader again. Disconnects and explicit `metadata()`
+  calls clear the cache. Writes with `acks=0` always use fresh discovery.
 - Produce's `timeoutMs` bounds the broker's wait for
   acknowledgements. Fetch's `maxWaitMs` bounds the broker's wait for data.
   `maxBytes` is a soft limit because Kafka can return a larger first batch.

@@ -1,3 +1,5 @@
+import 'dart:typed_data';
+
 import '../../codec/byte_reader.dart';
 import '../../codec/record_batch.dart';
 import '../abstract/kafka_response.dart';
@@ -25,7 +27,9 @@ class FetchResponse extends KafkaResponse {
   /// a complete batch fails explicitly. Kafka partition error codes remain
   /// available in the returned response.
   factory FetchResponse.fromBytes(List<int> bytes) {
-    final r = KafkaBytesReader.fromBytes(bytes);
+    final r = bytes is Uint8List
+        ? KafkaBytesReader.view(bytes)
+        : KafkaBytesReader.fromBytes(bytes);
     final correlation = r.readInt32(), throttle = r.readInt32();
     final topics = <FetchTopicResponse>[];
     final n = _count(r);
@@ -45,9 +49,9 @@ class FetchResponse extends KafkaResponse {
           r.readInt64();
           r.readInt64();
         }
-        final records = r.readBytes();
-        final decoded =
-            decodeFetchRecordBatchesWithProgress(records ?? const []);
+        final length = r.readInt32();
+        final decoded = decodeFetchRecordBatchesWithProgress(
+            length == -1 ? const [] : r.readRawView(length));
         partitions.add(FetchPartitionResponse(
             index, error, watermark, stable, decoded.records,
             lastBatchOffset: decoded.lastBatchOffset));

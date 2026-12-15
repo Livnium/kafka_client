@@ -33,9 +33,7 @@ class KafkaBytesBuilder {
     if (value < -128 || value > 127) {
       throw ArgumentError('Value out of range for int8: $value');
     }
-    final data = ByteData(1);
-    data.setInt8(0, value);
-    _add(data);
+    _builder.addByte(value);
   }
 
   /// Adds a 16-bit integer to the buffer.
@@ -43,10 +41,8 @@ class KafkaBytesBuilder {
     if (value < -32768 || value > 32767) {
       throw ArgumentError('Value out of range for int16: $value');
     }
-    final data = ByteData(2);
-    data.setInt16(
-        0, value, Endian.big); // Use Endian.big for network byte order
-    _add(data);
+    _builder.addByte(value >>> 8);
+    _builder.addByte(value);
   }
 
   /// Adds a 32-bit integer to the buffer.
@@ -54,10 +50,7 @@ class KafkaBytesBuilder {
     if (value < -2147483648 || value > 2147483647) {
       throw ArgumentError('Value out of range for int32: $value');
     }
-    final data = ByteData(4);
-    data.setInt32(
-        0, value, Endian.big); // Use Endian.big for network byte order
-    _add(data);
+    _addWord(value);
   }
 
   /// Adds a 64-bit integer to the buffer.
@@ -67,10 +60,16 @@ class KafkaBytesBuilder {
     if (value < minInt64 || value > maxInt64) {
       throw ArgumentError('Value out of range for int64: $value');
     }
-    final data = ByteData(8);
-    data.setInt64(
-        0, value, Endian.big); // Use Endian.big for network byte order
-    _add(data);
+    _addWord(value >>> 32);
+    _addWord(value);
+  }
+
+  // Network order. BytesBuilder.addByte keeps the low eight bits.
+  void _addWord(int value) {
+    _builder.addByte(value >>> 24);
+    _builder.addByte(value >>> 16);
+    _builder.addByte(value >>> 8);
+    _builder.addByte(value);
   }
 
   /// Adds a boolean value to the buffer.
@@ -195,10 +194,11 @@ class KafkaBytesBuilder {
 
   /// Adds arbitrary raw data to the buffer.
   void addRaw(List<int> data) {
-    if (data.any((byte) => byte < 0 || byte > 255)) {
+    if (data is! Uint8List && data.any((byte) => byte < 0 || byte > 255)) {
       throw ArgumentError('Raw bytes must be in the range 0..255');
     }
-    _builder.add(Uint8List.fromList(data));
+    // The copying BytesBuilder snapshots the input immediately.
+    _builder.add(data);
   }
 
   /// Encodes a signed 32-bit integer using Kafka zigzag varint encoding.
@@ -211,23 +211,18 @@ class KafkaBytesBuilder {
 
   /// Encodes a signed 64-bit integer using Kafka zigzag varlong encoding.
   void addVarLong(int value) {
-    final v = BigInt.from(value);
-    var encoded = (v << 1) ^ (v >> 63);
-    final mask = BigInt.from(127);
-    while (encoded > mask) {
-      _builder.addByte((encoded & mask).toInt() | 128);
-      encoded >>= 7;
+    // Zigzag may set bit 63. Treat the native int as unsigned while
+    // emitting the low seven bits of each group.
+    var encoded = (value << 1) ^ (value >> 63);
+    while (encoded & ~0x7f != 0) {
+      _builder.addByte((encoded & 0x7f) | 0x80);
+      encoded >>>= 7;
     }
-    _builder.addByte(encoded.toInt());
-  }
-
-  // Internal method to add ByteData to the buffer.
-  void _add(ByteData data) {
-    _builder.add(Uint8List.sublistView(data.buffer.asUint8List()));
+    _builder.addByte(encoded);
   }
 
   /// Takes the binary data from the builder and returns it as a list of bytes.
-  List<int> takeBytes() => _builder.takeBytes();
+  Uint8List takeBytes() => _builder.takeBytes();
 
   /// Converts the binary data from the builder to a list of bytes.
   List<int> toBytes() => _builder.toBytes();

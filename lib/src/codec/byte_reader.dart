@@ -14,6 +14,7 @@ enum KafkaType { int8, int16, int32, int64, string, bytes, object, boolean }
 /// sequential reads of various data types without manual offset management.
 class KafkaBytesReader {
   final Uint8List _data;
+  final ByteData _bytes;
   int _offset = 0;
 
   int get remaining => _data.length - _offset;
@@ -22,20 +23,22 @@ class KafkaBytesReader {
   int readVarLong() => _readVarNumber(64);
 
   int _readVarNumber(int bits) {
-    var encoded = BigInt.zero;
+    var encoded = 0;
     final maxBytes = (bits + 6) ~/ 7;
     for (var i = 0; i < maxBytes; i++) {
-      final byte = readInt8() & 255;
+      _ensureBytesAvailable(1);
+      final byte = _data[_offset++];
       final payload = byte & 127;
       if (i == maxBytes - 1 && payload >= (1 << (bits - 7 * i))) {
         throw const FormatException('Varint overflow');
       }
-      encoded |= BigInt.from(payload) << (i * 7);
+      encoded |= payload << (i * 7);
       if (byte & 128 == 0) {
         if (i > 0 && payload == 0) {
           throw const FormatException('Non-canonical varint');
         }
-        return ((encoded >> 1) ^ -(encoded & BigInt.one)).toInt();
+        // The final varlong byte can set the sign bit of a native int.
+        return (encoded >>> 1) ^ -(encoded & 1);
       }
     }
     throw const FormatException('Unterminated varint');
@@ -55,13 +58,18 @@ class KafkaBytesReader {
   /// The inverse of `isEOF`, indicating if there are more bytes to read.
   bool get isNotEOF => !isEOF;
 
-  /// Initializes a new instance with a list of bytes, typically obtained
-  /// from Kafka message payloads.
-  KafkaBytesReader.fromBytes(List<int> data) : _data = Uint8List.fromList(data);
+  /// Reads a snapshot of [data], independent of later changes by the caller.
+  KafkaBytesReader.fromBytes(List<int> data)
+      : this.view(Uint8List.fromList(data));
+
+  /// Borrows [data] without copying. Keep its contents unchanged during reads.
+  KafkaBytesReader.view(Uint8List data)
+      : _data = data,
+        _bytes = ByteData.sublistView(data);
 
   /// Ensures that there are at least [numBytes] bytes left to read in the buffer.
   void _ensureBytesAvailable(int numBytes) {
-    if (numBytes < 0 || _offset + numBytes > _data.length) {
+    if (numBytes < 0 || numBytes > remaining) {
       throw FormatException(
           'Not enough data to read $numBytes bytes at offset $_offset');
     }
@@ -69,9 +77,7 @@ class KafkaBytesReader {
 
   /// Reads a boolean value from the byte stream and advances the offset.
   bool readBoolean() {
-    _ensureBytesAvailable(1);
-    final value = _data.buffer.asByteData().getInt8(_offset);
-    _offset += 1;
+    final value = readInt8();
     if (value != 0 && value != 1) {
       throw FormatException('Invalid boolean: $value');
     }
@@ -81,7 +87,7 @@ class KafkaBytesReader {
   /// Reads an 8-bit integer from the byte stream and advances the offset.
   int readInt8() {
     _ensureBytesAvailable(1);
-    final value = _data.buffer.asByteData().getInt8(_offset);
+    final value = _bytes.getInt8(_offset);
     _offset += 1;
     return value;
   }
@@ -89,7 +95,7 @@ class KafkaBytesReader {
   /// Reads a 16-bit integer from the current position and advances the offset.
   int readInt16() {
     _ensureBytesAvailable(2);
-    final value = _data.buffer.asByteData().getInt16(_offset, Endian.big);
+    final value = _bytes.getInt16(_offset, Endian.big);
     _offset += 2;
     return value;
   }
@@ -97,7 +103,7 @@ class KafkaBytesReader {
   /// Reads a 32-bit integer from the current position and advances the offset.
   int readInt32() {
     _ensureBytesAvailable(4);
-    final value = _data.buffer.asByteData().getInt32(_offset, Endian.big);
+    final value = _bytes.getInt32(_offset, Endian.big);
     _offset += 4;
     return value;
   }
@@ -105,7 +111,7 @@ class KafkaBytesReader {
   /// Reads a 64-bit integer from the byte stream and advances the offset.
   int readInt64() {
     _ensureBytesAvailable(8);
-    final value = _data.buffer.asByteData().getInt64(_offset, Endian.big);
+    final value = _bytes.getInt64(_offset, Endian.big);
     _offset += 8;
     return value;
   }
@@ -124,9 +130,9 @@ class KafkaBytesReader {
           'Invalid string length: $length at offset $_offset');
     }
     _ensureBytesAvailable(length);
-    final bytes = _data.sublist(_offset, _offset + length);
+    final start = _offset;
     _offset += length;
-    return utf8.decode(bytes);
+    return utf8.decoder.convert(_data, start, _offset);
   }
 
   /// Reads a byte array prefixed with its length as a 32-bit integer. Returns `null`
@@ -208,6 +214,15 @@ class KafkaBytesReader {
     final bytes = _data.sublist(_offset, _offset + length);
     _offset += length;
     return bytes;
+  }
+
+  /// Advances by [length] and returns a view sharing this reader's storage.
+  /// Copy it before retaining or exposing the bytes to callers.
+  Uint8List readRawView(int length) {
+    _ensureBytesAvailable(length);
+    final start = _offset;
+    _offset += length;
+    return Uint8List.sublistView(_data, start, _offset);
   }
 
   /// Peeks at the next [count] bytes without advancing the offset.
