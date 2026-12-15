@@ -1,412 +1,363 @@
 # kafka_client for native Dart
 
-Produce and fetch binary Kafka records, subscribe to specific partitions and
-save processed offsets on the broker. The client uses native Dart sockets and
+Produce and fetch Apache Kafka records, subscribe to specific partitions and
+save the next offset on the broker. The client uses native Dart sockets and
 has no runtime package dependencies.
 
-**Version 1.0.0** supports Linux x64 with Dart 3.2.6 or 3.12.0 and Kafka
-4.0.2. See [the v1 contract](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_V1_SCOPE.md)
-for the supported APIs and release checks. The single-host tests establish
-no production capacity or cross-host availability guarantee.
+[pub.dev](https://pub.dev/packages/kafka_client) · [API reference](https://pub.dev/documentation/kafka_client/latest/) · [Examples](https://github.com/Livnium/kafka_client/tree/v1.0.0/example) · [Report an issue](https://github.com/Livnium/kafka_client/issues)
+
+**Version 1.0.0** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
+tested Dart SDKs are 3.2.6 and 3.12.0. The package declares `^3.2.6`.
+The [v1 support contract](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_V1_SCOPE.md)
+defines the stable API and the limits of that testing.
+
+## Install
+
+Add the package from your Dart project directory.
+
+```sh
+dart pub add kafka_client
+```
+
+## Example
+
+Start a trusted local Kafka broker with a plaintext listener at `127.0.0.1:9092`.
+Set `KAFKA_HOME` to the directory containing Kafka's `bin/` folder, then
+create a dedicated topic for the example.
+
+```sh
+"$KAFKA_HOME/bin/kafka-topics.sh" --bootstrap-server 127.0.0.1:9092 \
+  --create --if-not-exists --topic dart-example --partitions 1 --replication-factor 1
+```
+
+Save this program as `bin/kafka_example.dart`. It writes one UTF-8 record to
+partition 0 and reads from the offset Kafka acknowledges, even if the topic
+already contains data.
+
+```dart
+import 'dart:convert';
+
+import 'package:kafka_client/kafka_client.dart';
+
+Future<void> main() async {
+  const topic = 'dart-example';
+  final client = KafkaClient(brokers: [Broker('127.0.0.1', 9092)]);
+  try {
+    final produced = await client.produce(topic, [
+      KafkaRecord(key: utf8.encode('key'), value: utf8.encode('Hello 🌍')),
+    ]);
+    final offset =
+        produced!.responses.single.partitionResponses.single.baseOffset;
+    final fetched = await client.fetch(topic, offset: offset);
+
+    if (fetched.topics.isEmpty) {
+      print('Retry offset $offset after ${fetched.throttleTimeMs} ms.');
+      return;
+    }
+    final records = fetched.topics.single.partitions.single.records;
+    for (final record in records) {
+      if (record.offset != offset) continue;
+      final bytes = record.value;
+      final text = bytes == null ? '<tombstone>' : utf8.decode(bytes);
+      print('Offset $offset: $text');
+      return;
+    }
+    print('No record visible yet at offset $offset.');
+  } finally {
+    await client.close();
+  }
+}
+```
+
+```sh
+dart run bin/kafka_example.dart
+```
+
+On a new topic, expect `Offset 0: Hello 🌍`. If the record is not visible yet,
+retry only the Fetch at the same offset. Rerunning the program writes another
+record. The [secure example](https://github.com/Livnium/kafka_client/blob/v1.0.0/example/kafka_client_secure_example.dart)
+shows how to poll with a bounded number of attempts.
+
+Keys and values are bytes. A null value is a tombstone, distinct from an empty
+value. Records also support headers and millisecond timestamps. If you omit the
+timestamp, the client uses the current time.
+
+If you cloned the repository, you can use the same broker and topic with
+`dart run example/kafka_client_example.dart` after running `dart pub get`.
 
 ## Choosing an API
 
 | Import | Scope |
 | --- | --- |
-| `package:kafka_client/kafka_client.dart` | Stable v1 API for explicit partitions and offsets, manual checkpoints, plaintext, verified TLS and optional SASL PLAIN over TLS |
-| `package:kafka_client/kafka_group.dart` | Experimental classic membership, processing and bounded rejoin |
-| `package:kafka_client/kafka_protocol.dart` | Experimental protocol types and low-level `KafkaClient.send` |
+| `package:kafka_client/kafka_client.dart` | Stable high-level API for explicit partitions and offsets, manual checkpoints, plaintext, verified TLS and SASL PLAIN over TLS |
+| `package:kafka_client/kafka_group.dart` | Experimental classic group membership, processing and bounded rejoin |
+| `package:kafka_client/kafka_protocol.dart` | Experimental protocol types for low-level requests through `KafkaClient.send` |
 
-Use uncompressed magic-2 records and read-uncommitted Fetch. Keep one writer
-per manual checkpoint. A failed Produce or commit may already have reached
-Kafka. The client never automatically replays either write.
-
-A failed TLS handshake stops discovery by default, even when another broker
-is healthy. Optional fallback validates every replacement independently.
-The reliability section below explains the recovery and cancellation limits.
-
-The SDK constraint remains `^3.2.6`. Browser and Flutter Web targets lack
-the required `dart:io` socket transport. Packaged Flutter apps and additional
-operating systems are outside this release target. Earlier tests on six Kafka
-versions apply to the revisions listed in `doc/BROKER_QUALIFICATION.md`.
-
-## Wire compatibility
-
-Implemented high-level APIs deliberately use these versions:
-
-| API | Version | Notes |
-| --- | --- | --- |
-| ApiVersions | 0 | Negotiation per broker connection |
-| Metadata | 0 | Bootstrap fallback; discover partition leaders |
-| Produce | 3 | Uncompressed magic-2 batches, `acks=-1/0/1` |
-| Fetch | 4 | Explicit partition and offset; read-uncommitted |
-| ListOffsets | 2 | Explicit earliest/latest lookup for one partition |
-| FindCoordinator | 2 | Group coordinator discovery, no membership |
-| OffsetFetch | 5 / opt-in 7 | Broker-stored next offsets; v7 requires stable reads |
-| OffsetCommit | 6 | Explicit manual commit, no automatic replay |
-| JoinGroup / SyncGroup | 4 / 2 | Separate single-generation membership session |
-| Heartbeat / LeaveGroup | 2 / 2 | Separate single-generation membership session |
-
-Security negotiation uses fixed SaslHandshake v1 and SaslAuthenticate v0 codecs.
-This does not expand the tested broker/version matrix above.
-
-The client checks that a broker supports the version its codec actually encodes;
-it does not blindly select the broker's highest version. Kafka 4 may advertise
-old Produce versions while rejecting them. Legacy OffsetFetch/DeleteTopics
-source is retained in the development repository but excluded from the
-publication payload and **not part of the supported Kafka 4 API surface**.
-
-## Example
-
-Pre-create a topic named `dart-example` on a trusted local plaintext broker:
-
-```dart
-import 'dart:convert';
-import 'package:kafka_client/kafka_client.dart';
-
-final client = KafkaClient(brokers: [Broker('127.0.0.1', 9092)]);
-try {
-  final produced = await client.produce('dart-example', [
-    KafkaRecord(key: utf8.encode('key'), value: utf8.encode('Hello 🌍')),
-  ]);
-  final offset = produced!.responses.single.partitionResponses.single.baseOffset;
-  final fetched = await client.fetch('dart-example', offset: offset);
-  for (final topic in fetched.topics) {
-    for (final partition in topic.partitions) {
-      for (final record in partition.records) {
-        print('${record.offset}: ${record.value}');
-      }
-    }
-  }
-} finally {
-  await client.close();
-}
-```
-
-Keys/values are bytes; null values are tombstones. Empty and null values stay
-distinct. Headers and millisecond timestamps are supported. Omitted timestamps
-use the current time. `Record.fromString` remains a compatibility convenience.
-The package's example is runnable with `dart run example/kafka_client_example.dart`.
-
-Fetch is inclusive and stateless: its default offset is literal zero, and calls
-do not maintain a cursor. Track positions separately for each partition from
-successfully processed records' absolute offsets, not from the number returned.
-An empty response does not itself advance a position or prove the end of the log.
-A quota-only reply has no topics and a positive `throttleTimeMs`. A one-shot
-Fetch returns it without waiting or retrying; respect that duration before your
-next call and retain the same offset. Subscriptions enforce this wait themselves.
-Fetch does not assign partitions, look up positions or manage retention/out-of-range
-recovery. Separate explicit earliest/latest and committed-offset methods are
-available; Fetch itself neither restores nor commits progress automatically.
+Use uncompressed magic-2 records and read-uncommitted consumption. The
+application chooses partitions, owns checkpoints and decides how to handle
+uncertain writes. The raw `send` method remains experimental even when called
+on a `KafkaClient` from the stable import. Avoid importing `src/` libraries
+directly because their interfaces can change.
 
 ## Look up an explicit starting position
 
-```dart
-final lookup = await client.listOffsets('pre-created-topic',
-    partition: 0, position: KafkaOffsetPosition.earliest);
-final start = lookup.topics.single.partitions.single.offset;
-final fetched = await client.fetch('pre-created-topic', offset: start);
-```
-
-Earliest means the retained beginning, which may be greater than zero. Latest
-is the exclusive read-uncommitted high watermark, not the last record offset.
-This is a separate read, not an automatic missing-offset or out-of-range reset.
-Lookup and Fetch are not an atomic snapshot. Existing numeric subscription and
-managed-group fallback policies are unchanged. See [ListOffsets](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/LIST_OFFSETS.md).
-
-## Subscribe to explicit partitions
-
-`subscribe` returns a native Dart, single-listener `Stream<KafkaTopicRecord>`.
-Supply a nonempty partition-to-**inclusive absolute offset** map, using your own
-processing and checkpoint functions:
+`fetch` uses an inclusive offset and defaults to literal zero. Each call is
+independent. After retention, the earliest available offset may be greater
+than zero. Use this helper with an open client to read from the retained
+beginning of a partition.
 
 ```dart
-// Use positions supplied by your application, for example a saved next-offset
-// checkpoint. Literal zero is not an "earliest retained" lookup.
-final records = client.subscribe(topic, startOffsets: savedNextOffsets);
-await for (final event in records) {
-  await processRecord(event.topic, event.partition, event.record);
-  await saveNextOffset(event.topic, event.partition, event.offset + 1);
+import 'package:kafka_client/kafka_client.dart';
+
+Future<FetchResponse> fetchEarliest(
+  KafkaClient client,
+  String topic,
+  int partition,
+) async {
+  final lookup = await client.listOffsets(
+    topic,
+    partition: partition,
+    position: KafkaOffsetPosition.earliest,
+  );
+  final start = lookup.topics.single.partitions.single.offset;
+  return client.fetch(topic, partition: partition, offset: start);
 }
 ```
 
-The map is copied and fixes the selected partitions. Work starts on listen, with
-one high-level Fetch in flight per stream and ordering within each partition.
-Pausing stops new Fetch calls and event admission; an admitted Fetch may finish
-and retain one decoded response. `await for`, `asyncMap`, or explicit pause/resume
-apply backpressure; an `async` callback passed directly to `listen` does not.
+`KafkaOffsetPosition.latest` returns the exclusive read-uncommitted high
+watermark. Fetch from that offset to read new arrivals. Retention can advance
+between lookup and Fetch. The application must handle out-of-range errors
+explicitly. See [ListOffsets](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/LIST_OFFSETS.md).
 
-Canceling a subscription waits for its admitted Fetch under existing per-phase
-deadlines and does not close the shared client. Client close stops all streams.
-Read-safe transient failures retry while active; TLS/authentication, protocol,
-resource-limit and offset-out-of-range failures remain terminal after the
-existing Fetch policy. Strict TLS and all prior client defaults are unchanged.
+- Save the next offset for each partition after processing. Offsets can have
+  gaps, so counting returned records can give the wrong position.
+- A quota-only reply has no topics and a positive `throttleTimeMs`. Wait at
+  least that long before fetching the same offset. A one-shot Fetch returns
+  the reply immediately. Subscriptions apply the delay automatically.
+- An empty poll alone gives no reason to advance to the high watermark.
+  A fully validated control or compacted batch can still advance
+  `lastBatchOffset` without delivering any records to the application.
 
-This is read-uncommitted consumption, without coordinated groups, automatic commits,
-automatic position lookup, automatic partition discovery or retention recovery. Delivery is not
-processing acknowledgement. Persist application checkpoints after successful
-work and supply them on restart; replays are possible. Empty polls never jump to
-the high watermark.
+## Subscribe to explicit partitions
 
-See `doc/TOPIC_SUBSCRIPTION.md` in the source checkout for defaults, error and
-cancellation semantics. Run `dart run example/subscribe_example.dart` against a
-pre-created dedicated local topic: it produces one record and starts from its
-acknowledged base offset rather than assuming offset zero is valid.
+`subscribe` returns a single-listener `Stream<KafkaTopicRecord>`. Pass a
+nonempty map of partition numbers to inclusive starting offsets. The client
+copies the map and polls only those partitions, one Fetch at a time per stream.
+It preserves order within each partition.
+
+This helper processes records serially. Supply your own handler and durable
+checkpoint store. The caller owns the client and closes it after use.
+
+```dart
+import 'package:kafka_client/kafka_client.dart';
+
+Future<void> consume(
+  KafkaClient client,
+  String topic,
+  Map<int, int> savedNextOffsets,
+  Future<void> Function(KafkaTopicRecord) process,
+  Future<void> Function(String, int, int) saveNextOffset,
+) async {
+  final records = client.subscribe(topic, startOffsets: savedNextOffsets);
+  await for (final event in records) {
+    await process(event);
+    await saveNextOffset(event.topic, event.partition, event.offset + 1);
+  }
+}
+```
+
+`await for` applies backpressure. An async callback passed directly to
+`listen` can overlap with later callbacks. Pausing prevents new Fetch calls,
+although an in-flight Fetch may finish and buffer a response. Cancellation
+waits for that Fetch and leaves the shared client open. Closing the client
+stops all its streams.
+
+A subscription retries eligible transient reads while active. Authentication
+failures, invalid responses, resource limits and out-of-range offsets can end
+the stream. The [subscription example](https://github.com/Livnium/kafka_client/blob/v1.0.0/example/subscribe_example.dart)
+writes one record, reads it and shows the next offset in memory. To try it
+from the repository root with the topic above, run
+`KAFKA_TOPIC=dart-example dart run example/subscribe_example.dart`.
 
 ## Explicit broker-stored checkpoints
 
-Use `committedOffsets(groupId, topic, partitions: {0})` to read saved next
-positions, and `commitOffsets(groupId, topic, nextOffsets: {0: nextOffset})`
-only after successful application processing. These are manual group-offset
-operations, not consumer-group assignment, heartbeats or rebalancing. Use a
-dedicated group ID and external single-writer coordination per partition.
+To store progress in Kafka, use a dedicated group ID with a single writer per
+partition. These calls do not join a consumer group or coordinate ownership.
 
-Commit is never automatically replayed. A timeout or disconnect can leave its
-outcome unknown; partial broker errors preserve successful partition results in
-`KafkaOffsetCommitException`. Null read results mean successful absence in the
-broker's selected snapshot, never an error or automatic earliest/latest choice.
-After coordinator migration, default nonstable reads can lag replayed progress.
-Explicit `requireStable: true` selects stable OffsetFetch v7 without changing the
-default. Managed consumers expose the independent `requireStableOffsets: true`
-option for their position reads. A separate nullable `stableOffsetRetry` policy
-adds bounded read-only retries of unstable-offset error 88, requiring stable
-reads; see `doc/GROUP_UNSTABLE_OFFSETS.md`. See `doc/GROUP_STABLE_OFFSETS.md` for waiting,
-capability and safety limits, and read `doc/GROUP_OFFSETS.md` before using these APIs.
+1. Read `client.committedOffsets(groupId, topic, partitions: {0})`. A null
+   entry means the broker returned no checkpoint for that partition. Choose
+   an initial offset explicitly. Propagate read failures.
+2. Subscribe from the saved `nextOffset`. After processing an event from
+   partition 0, await
+   `client.commitOffsets(groupId, topic, nextOffsets: {0: event.offset + 1})`.
+   Commit sequentially so an older write cannot overwrite newer progress.
+3. If processing succeeds but committing fails, the next run may repeat the
+   work. Make the handler idempotent. `KafkaOffsetCommitException` preserves
+   partial results when individual partitions fail.
 
-For a runnable example, use `example/checkpoint_example.dart` with the secure
-configuration below and a dedicated `KAFKA_GROUP_ID`. Preload two records on
-partition 0. It processes one record, commits its next offset, closes the
-client, then repeats with a fresh client. A failed handler leaves that record
-available for replay. A missing checkpoint selects the earliest retained
-position explicitly. Reconcile an uncertain commit before retrying.
-
-## Experimental classic-group protocol requests
-
-The advanced `kafka_protocol.dart` import now includes dynamic-member classic
-JoinGroup, SyncGroup, Heartbeat and LeaveGroup requests, consumer subscription/
-assignment metadata versions 0–3, and `MemberOffsetCommitRequest` for an explicit
-member/generation tuple. These are single-use protocol primitives, not a managed
-consumer or automatic group subscription.
-
-The caller must handle coordinator changes, assignment, heartbeats, processing
-progress and safe revocation. Generation validation does not prove partition
-ownership. Existing `subscribe()` and `commitOffsets()` behavior is unchanged.
-Read `doc/CLASSIC_GROUP_PROTOCOL.md` for required lifecycle and timeout handling
-before building a controller with these requests.
-
-## Experimental single-generation membership and bounded delivery
-
-The separate `kafka_group.dart` entrypoint adds `KafkaGroupSession`: one classic
-Join/Sync generation, eager range assignment, independent heartbeats on an owned
-control client, and immediately invalidated local assignment tokens on loss.
-It stops permanently on rebalance or uncertain outcomes; it does not rejoin.
-An explicit nullable `tlsFetchRecovery` option is available for managed data
-Fetches only; it requires TLS and bootstrap fallback and leaves strict defaults
-and generation authority unchanged. See managed Fetch recovery (`doc/GROUP_FETCH_RECOVERY.md`).
-
-After `start()`, `session.subscribe(assignment: token, startOffsets: positions)`
-can deliver the assigned partitions through a separate owned data client. Each
-record carries the exact local assignment token. The original direct stream
-listener is checked synchronously at admission; revocation discards buffered and
-late Fetch results. Await `delivery.stopped` for data cleanup and `session.closed`
-separately for membership cleanup.
-
-For opt-in application processing, use `session.subscribeProcessing(...)` instead.
-Its identity-bound acknowledgements retire per-partition completed prefixes;
-`commitAcknowledged(topic)` explicitly stores that topic's snapshot using the
-current generation/member. A finite pending-record window and oldest-work deadline
-bound admission and processing stalls independently of heartbeats. Rejections,
-unknown commit outcomes and revocation end the session without automatic replay.
-
-This single-generation interface is **not a complete coordinated consumer**.
-Start positions remain explicit; it has no automatic offset lookup/commit, rejoin,
-transaction or fencing of asynchronous effects. Existing raw subscriptions and manual commits are unchanged.
-See `doc/GROUP_PROCESSING.md`, `doc/GROUP_DELIVERY.md` and `doc/GROUP_SESSION.md`
-for outcome/cleanup contracts, evidence boundaries and remaining work.
-
-For an opt-in serial callback runner, `KafkaGroupConsumer` reloads committed
-positions for every generation and supports bounded rejoin after a confirmed
-heartbeat rebalance rejection. It waits for the actual old callback Future and
-all owned cleanup before replacing a generation. Missing offsets require an
-explicit numeric fallback or `missingOffsetPosition: KafkaOffsetPosition.earliest`
-(or `.latest`), which resolves only successful missing commits. Numeric entries
-take precedence, known position-floor conflicts still fail, and out-of-range
-Fetch is never reset. See `doc/GROUP_MISSING_OFFSETS.md` for the opt-in scope and
-stability limits. `commitAfterProcessing` is a required true/false
-choice. Uncertain commits remain terminal; other failures remain terminal by default. See
-`doc/GROUP_CONSUMER.md` for the narrow policy and shutdown contract.
-The separate `drainAndStop(timeout: ...)` opt-in stops admission while retaining
-heartbeats for the one owned callback and its configured commit, until the fixed
-deadline or loss. Its drain report is separate from actual `closed`/cleanup;
-ordinary `stop()` still revokes immediately and never admits a new commit.
-Separate [Kafka 4.4.0 grace checks](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/GROUP_GRACEFUL_STOP_QUALIFICATION.md#separate-kafka-440-checks-at-46c6355)
-at source **46c6355** passed 24 requested cases across both tested SDKs and
-plaintext/server-authenticated TLS/SASL_SSL PLAIN. This single-broker result is
-not mTLS-plus-grace, failover or endurance qualification; earlier 4.0.2 evidence
-remains scoped to **693f509**.
-Later [combined PEM mTLS/grace observations](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/GROUP_GRACEFUL_MTLS_QUALIFICATION.md)
-at **b188ec5** passed 32 cases across Kafka 4.0.2/4.4.0 and both SDKs using an
-external copied-test adapter, one broker/partition. They do not qualify
-PKCS12-plus-grace, production PKI, failover or endurance.
-A separate default-off coordinator-loss policy (`doc/GROUP_COORDINATOR_RECOVERY.md`)
-allows narrowly classified fresh-generation replacement with the same drain and
-commit-safety requirements; it does not enable group-discovery TLS fallback.
-
-## API surface
-
-Import `kafka_client.dart` for the small application-facing API: `KafkaClient`,
-`Broker`, `KafkaRecord`, `KafkaTopicRecord`, `KafkaCommittedOffset`, headers,
-`KafkaOffsetCommitException`, and typed results. The separate
-`kafka_protocol.dart` entrypoint exposes low-level, single-use requests for
-advanced protocol tooling. The `kafka_group.dart` entrypoint adds experimental
-`KafkaGroupSession`, `KafkaGroupDelivery` and assignment-tagged `KafkaGroupRecord`.
-Internal `src/` libraries are not stable API.
+Default offset reads can lag after coordinator migration. `requireStable: true`
+selects OffsetFetch v7. The separate `stableOffsetRetry` policy enables bounded
+read retries for unstable offsets and requires stable reads. See
+[manual offsets](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/GROUP_OFFSETS.md),
+[stable reads](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/GROUP_STABLE_OFFSETS.md)
+and [unstable offsets](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/GROUP_UNSTABLE_OFFSETS.md).
 
 ## TLS and authentication
 
-| Connection mode | This milestone |
-| --- | --- |
-| Plaintext | Retained for compatibility/local fixtures; never sends SASL credentials |
-| TLS, server authenticated | System roots or explicit custom CA; hostname validation mandatory |
-| TLS + SASL PLAIN | Requires a strictly verified TLS connection |
-| SASL over plaintext | Rejected before connection/authentication |
-| Optional mutual TLS | Separate source-specific 4.0.2/4.4.0 checks; see [mTLS contract](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/MTLS.md) |
-| SCRAM, OAuth, Kerberos, SASL reauthentication | Not implemented |
-
-For a runnable secure-only example, configuration and failure handling, see
-`doc/RUNTIME_COMPATIBILITY.md` in the source checkout
-and `example/kafka_client_secure_example.dart`. It appends one record to a
-pre-created dedicated topic and checks the acknowledged offset.
+Keep plaintext listeners on trusted networks. Use `KafkaTlsConfig()` for
+platform trust roots. To trust only a private CA and authenticate with SASL
+PLAIN, load credentials from a runtime secret provider and pass them to this
+helper. Close the returned client in a `finally` block.
 
 ```dart
 import 'dart:io';
+
 import 'package:kafka_client/kafka_client.dart';
 
-// Load from your runtime secret provider. Never hard-code or log credentials.
-final client = KafkaClient(
-  brokers: [Broker('broker.example.internal', 9093)],
-  tls: KafkaTlsConfig(
-    trustedCertificates: await File(caFilePath).readAsBytes(),
-    withTrustedRoots: false, // trust this CA only
-  ),
-  sasl: KafkaSaslPlain(username: runtimeUsername, password: runtimePassword),
-);
-// ... use produce/fetch, then await client.close() in finally.
+Future<KafkaClient> secureClient(
+  String host,
+  String caFilePath,
+  String username,
+  String password,
+) async {
+  return KafkaClient(
+    brokers: [Broker(host, 9093)],
+    tls: KafkaTlsConfig(
+      trustedCertificates: await File(caFilePath).readAsBytes(),
+      withTrustedRoots: false,
+    ),
+    sasl: KafkaSaslPlain(username: username, password: password),
+  );
+}
 ```
 
-Use `KafkaTlsConfig()` for the platform's trusted roots. Explicit CA bytes augment
-system roots unless `withTrustedRoots: false` is selected. Trust/hostname/auth
-failure never falls back to plaintext or a weaker mechanism. There is no
-bad-certificate override or TLS key logging hook. Connect using a hostname present
-in the broker certificate, including every advertised partition-leader hostname.
-Authentication finishes on that same verified TLS connection before application
-requests are sent. Authentication diagnostics discard broker-provided text and
-redact credentials. Credentials remain in process memory; Dart cannot guarantee
-secure memory erasure. The library never logs or persists them.
+By default, a custom CA augments the platform roots. Every broker hostname,
+including advertised leaders and coordinators, must match its certificate.
+The client rejects SASL over plaintext. A failed handshake stops discovery
+by default. No fallback disables verification or downgrades to plaintext.
 
-For a broker requiring a client certificate, opt in with
-`KafkaTlsConfig(clientIdentity: KafkaTlsClientIdentity.pem(...))` or
-`KafkaTlsClientIdentity.pkcs12(...)`. Server trust and hostname checks remain
-mandatory. The immutable identity applies to every connection made by that client,
-including advertised leaders and coordinators. iOS requires a PKCS12 identity
-containing both its key and chain; packaged Android/iOS mTLS is not qualified.
-See [identity limits, platform formats and separate qualification](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/MTLS.md).
+**Experimental options** include [mutual TLS (mTLS) with PEM or PKCS12 identities](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/MTLS.md),
+[TLS bootstrap fallback](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/TLS_BOOTSTRAP_FALLBACK.md)
+and [TLS Fetch recovery](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/TLS_FETCH_RECOVERY.md).
+A configured client identity applies to all connections made by that client.
+Fetch recovery requires both TLS and `allowTlsBootstrapFallback: true`.
+
+### Run the secure examples
+
+From a [source checkout](https://github.com/Livnium/kafka_client/tree/v1.0.0),
+run `dart pub get`. Set `KAFKA_HOST` and `KAFKA_TOPIC` to a TLS broker and a
+dedicated, pre-created topic. `KAFKA_PORT` defaults to `9093`. Set
+`KAFKA_CA_FILE` to trust only a custom CA. For SASL PLAIN, supply both
+`KAFKA_USERNAME` and `KAFKA_PASSWORD` securely. Keep credentials out of source
+control and logs.
+
+| Command | Effect |
+| --- | --- |
+| `dart run example/kafka_client_secure_example.dart` | Writes one record to partition 0 and verifies it at the acknowledged offset. |
+| `dart run example/checkpoint_example.dart` | Requires a dedicated `KAFKA_GROUP_ID` and two available records on partition 0. Processes and commits one record, then resumes with a fresh client and repeats. |
+
+The [checkpoint example](https://github.com/Livnium/kafka_client/blob/v1.0.0/example/checkpoint_example.dart)
+uses the earliest retained offset when no checkpoint exists. It changes the
+group's saved position. Never use an active managed group's ID.
 
 ## Reliability and failure semantics
 
-Read the reliability contract (`doc/RELIABILITY_CONTRACT.md`) before relying on
-commit outcomes, stable reads or replacement position floors. Matching readback
-cannot resolve an ambiguous historical write or prove once-only effects. The floor
-is an in-memory previous-generation overlap check, not a persisted checkpoint or
-a guarantee across newly created consumers. No blanket at-least-once or
-exactly-once guarantee is made.
+**The client never automatically replays Produce or offset commits.** If a
+timeout, disconnect or response error follows a write, the broker may have
+stored it. Retrying can duplicate a record or overwrite progress. A later
+offset read cannot prove which write succeeded. See the
+[reliability contract](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/RELIABILITY_CONTRACT.md)
+for commit outcomes and recovery limits.
 
-- Connection deadlines cover TCP plus the complete TLS handshake; stalled TLS
-  peers are actively closed, and `close()` interrupts a handshake in progress.
-  Request deadlines are bounded. Timeout retires the affected
-  connection and fails its other pending requests, avoiding stalled flush chains.
-- Default budgets: 100 admitted requests, 8 connections, 16 MiB per frame,
-  32 MiB queued request bytes, 32 MiB aggregate buffered response bytes. Configure
-  `maxInFlightRequests`, `maxConnections`, `maxFrameBytes`,
-  `maxPendingRequestBytes`, and `maxBufferedResponseBytes` explicitly as needed.
-  Idle established connections are evicted least-recently-used when a new
-  endpoint needs space. Active requests, authentication and version checks are
-  protected; if every connection is busy, the new request fails with
-  `KafkaResourceLimitException`. No unbounded wait queue is created. Byte budgets are wire-buffer bounds, **not a total heap cap**.
-- `metadata()` retries transient transport failures and returns broker topic and
-  partition error fields unchanged; callers must inspect them. Produce's pre-send
-  leader lookup and Fetch also retry eligible routing/Fetch error codes 5/6/9:
-  at most `maxReadRetries` (default 2) after the initial attempt, with
-  bounded exponential full jitter (default base 50 ms; maximum delay 1 second).
-  Each fetch retry refreshes metadata. Metadata v0 can report partition error 9
-  for an unavailable replica even when a valid leader is advertised; routing may
-  use that leader while the original metadata error remains visible to callers.
-  Election can outlast one finite retry budget, so an application may need a later
-  read attempt. Authentication, malformed-response, unsupported-version and
-  resource-limit errors remain terminal. TLS failures are fail-fast by default.
-  A first bootstrap that accepts TCP then terminates its TLS handshake can stop
-  fallback to otherwise healthy brokers; see `doc/TLS_BOOTSTRAP_LIMIT.md`.
-  The experimental, default-off `allowTlsBootstrapFallback` option tries the next
-  distinct configured bootstrap during metadata discovery after a TLS handshake
-  failure, including certificate rejection. Every peer still needs strict TLS
-  validation before SASL or Kafka data. Exhaustion after any TLS failure fails
-  closed, without outer read retries. Bootstrap fallback alone leaves leader and
-  low-level TLS failures terminal, so it does not provide transparent failover. The observable
-  `bootstrapTlsFallbackCount` counts traversal advances, not successful recovery.
-  Review `doc/TLS_BOOTSTRAP_FALLBACK.md` in the source checkout before opting in.
-- A separate experimental `tlsFetchRecovery` policy (default `null`) opts only
-  high-level Fetch into operation-local exclusion of TLS-rejected endpoints and
-  bounded metadata refresh. It requires TLS and `allowTlsBootstrapFallback`.
-  Its total-round budget replaces ordinary Fetch retry settings; its monotonic
-  window controls admission, not cancellation of already-admitted phases.
-  Previously rejected peers are never reconnected by that Fetch, and replacement
-  leaders must independently validate. This is not a hard overall deadline or
-  a change to Produce/low-level send. See `doc/TLS_FETCH_RECOVERY.md` before use.
-- Completed retry delays are removed from client-owned wait bookkeeping, and
-  close cancels pending delay timers. Retry counts and error eligibility are
-  unchanged; see `doc/RETRY_WAITERS.md` for the scoped before/after evidence.
-- High-level calls reject invalid numeric wire bounds before discovery or
-  transport work, through failed Futures. This does not validate topic existence
-  or record delivery; previously documented closed-client errors remain.
-- **Produce is never automatically replayed.** Only its pre-send leader lookup is
-  safe to retry. A timeout, disconnect or response-side resource-limit error may
-  mean records were stored; blind retries can duplicate them. A resource-limit
-  exception alone does not prove rejection before transmission. No idempotence
-  or exactly-once claim.
-- `acks=0` returns `null` after local socket flush, **not a delivery/persistence ack**.
-  The default is `acks=1` (leader acknowledgement); `acks=-1` requests in-sync
-  replica acknowledgements. Produce's `timeoutMs` is a broker acknowledgement
-  timeout. Fetch's `maxWaitMs` is a broker wait and `maxBytes` a soft requested
-  byte limit, not a heap cap; an oversized first batch can exceed it.
-- Low-level request objects are single-use. `send` itself never retries.
-  `KafkaCancellationToken` can cancel a local `send` wait. If already assigned to a
-  socket, cancellation retires that connection, also failing its other pending
-  requests. It **cannot undo records already sent**. Canceling before dispatch
-  prevents the send. Admission remains reserved until both the caller wait and
-  asynchronous dispatch have settled, even when cancellation finishes first.
-  `close()` cancels waits and closes live connections; overlapping callers await
-  the same teardown. Closing is terminal and does not gracefully drain delivery
-  acknowledgements. Await intended operations first; a pending Produce can remain
-  ambiguous. Create a new client to resume.
-- Typed `KafkaAuthenticationException`, `KafkaConnectionException`,
-  `KafkaBrokerException`, `KafkaResourceLimitException`, and
-  `KafkaCancelledException` distinguish common failures. TLS errors remain the
-  platform's `HandshakeException`/TLS errors; deadlines use `TimeoutException`.
-- Default deadlines apply per low-level request, not to one overall multi-request
-  operation. The separate stable-offset retry policy adds an overall read deadline
-  and scoped cancellation; see bounded retries (`doc/GROUP_UNSTABLE_OFFSETS.md`).
-  High-level produce/fetch do not accept a cancellation token. Wrapping their
-  Future with `timeout` does not cancel the underlying work.
-  Bootstrap candidates and read retry attempts are finite. Metadata v0 follows
-  the broker's auto-topic-creation policy; disable broker auto-creation when
-  implicit topic creation is not wanted. Local multi-node process failover is
-  exercised with explicit retry budgets; no universal or long-running recovery
-  guarantee is claimed.
-- CRC32C, record/frame lengths, nullable fields and UTF-8 are checked. Unsupported
-  compression fails explicitly. Truncated record batches are rejected; Kafka
-  control records are filtered from application data.
+| Setting | Default | Meaning |
+| --- | --- | --- |
+| `acks` | `1` | The leader acknowledges. `-1` requests acknowledgement from in-sync replicas. `0` returns null after a local socket flush, with no evidence of broker receipt. |
+| `maxReadRetries` | `2` | Extra attempts for eligible read failures, including pre-send leader discovery. Backoff uses jitter with a 50 ms base and a 1 second cap. |
+| `connectionTimeout` / `requestTimeout` | 5 s / 10 s | TCP and TLS connection establishment / individual request. A multi-request operation can take longer. |
+| `maxInFlightRequests` / `maxConnections` | 100 / 8 | Admission and connection limits. When no idle connection can be evicted, a new endpoint can fail with `KafkaResourceLimitException`. |
+| `maxFrameBytes` | 16 MiB | Maximum size of one frame body. |
+| `maxPendingRequestBytes` / `maxBufferedResponseBytes` | 32 MiB each | Separate wire-buffer budgets. Application objects and decoded data use additional memory. |
+
+- **Fetch rejects an incomplete first batch.** After one or
+  more complete, validated batches, it can ignore a partial final batch and
+  return the complete ones. `lastBatchOffset` advances only through the last
+  complete batch. A truncated response frame, malformed batch header or CRC
+  failure in a complete batch still fails the read. Control records are
+  filtered out.
+- Produce's `timeoutMs` bounds the broker's wait for
+  acknowledgements. Fetch's `maxWaitMs` bounds the broker's wait for data.
+  `maxBytes` is a soft limit because Kafka can return a larger first batch.
+- Inspect topic and partition errors in `metadata()`. Metadata v0 follows
+  the broker's topic auto-creation policy. Each Fetch retry refreshes leader
+  discovery, but an election can outlast the retry budget.
+- **Await intended writes before `close()`.** Closing stops streams
+  and interrupts pending requests. A request timeout retires its connection
+  and can fail other requests on it. `Future.timeout` alone does not cancel
+  the underlying work. Use a new client after closing.
+
+## Experimental consumer groups
+
+Choose this API only when Kafka needs to coordinate partition ownership.
+Manual subscriptions and checkpoints do not require group membership.
+
+- [KafkaGroupSession](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/GROUP_SESSION.md)
+  joins one classic generation with eager range assignment and heartbeats.
+  Assignment tokens expire on loss. The session stops on rebalance and never
+  rejoins on its own. [Delivery](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/GROUP_DELIVERY.md)
+  and [processing acknowledgements](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/GROUP_PROCESSING.md)
+  have separate cleanup and commit rules.
+- [KafkaGroupConsumer](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/GROUP_CONSUMER.md)
+  processes callbacks serially and reloads committed positions for each
+  generation. Set `commitAfterProcessing` explicitly. Rejoin is bounded and
+  limited to specific failures. Missing offsets require an
+  [explicit starting policy](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/GROUP_MISSING_OFFSETS.md).
+  Uncertain commits stop the runner. `stop()` revokes immediately.
+  `drainAndStop(timeout: ...)` bounds the grace period for work in progress.
+  Await `closed` outside the callback for cleanup, which can wait indefinitely
+  if the callback never finishes.
+- [Classic protocol requests](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/CLASSIC_GROUP_PROTOCOL.md)
+  expose single-use primitives. The caller manages heartbeats, revocation
+  and safe progress. Canceling a low-level `send` cannot undo a transmitted
+  request and may close its connection.
+
+## Wire compatibility
+
+High-level data and offset operations check the broker's advertised support
+for the versions their codecs use. Raw `send` requests are caller-managed.
+SASL negotiation uses fixed versions on the verified TLS connection.
+
+| API | Wire version |
+| --- | --- |
+| ApiVersions / Metadata | 0 / 0 |
+| Produce / Fetch / ListOffsets | 3 / 4 / 2 |
+| FindCoordinator / OffsetCommit | 2 / 6 |
+| OffsetFetch | 5 by default, 7 for stable reads |
+| SaslHandshake / SaslAuthenticate | 1 / 0 |
+| JoinGroup / SyncGroup (experimental) | 4 / 2 |
+| Heartbeat / LeaveGroup (experimental) | 2 / 2 |
+
+See Kafka 4.0.2's [record batch format](https://github.com/apache/kafka/blob/4.0.2/clients/src/main/java/org/apache/kafka/common/record/DefaultRecordBatch.java)
+and [protocol schemas](https://github.com/apache/kafka/tree/4.0.2/clients/src/main/resources/common/message).
+
+## Scope limits
+
+The client does not implement compression, read-committed consumption,
+transactions, idempotent production, exactly-once processing, SCRAM, OAuth,
+Kerberos or SASL reauthentication. Applications handle out-of-range offsets
+and recovery from failed writes. Server ACLs determine access.
+
+The native `dart:io` transport excludes browsers and Flutter Web. Packaged
+Flutter apps, other operating systems and other broker versions are outside
+the v1 support contract. Single-host tests do not establish production
+capacity or cross-host availability. Historical [broker comparisons](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/BROKER_QUALIFICATION.md),
+[graceful shutdown checks](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/GROUP_GRACEFUL_STOP_QUALIFICATION.md)
+and [combined mTLS checks](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/GROUP_GRACEFUL_MTLS_QUALIFICATION.md)
+apply to the specific revisions and configurations in those reports.
 
 ## Verification
+
+From the repository root, run the ordinary tests with OpenSSL available
+for local TLS fixtures. These tests skip external Kafka cases by default.
 
 ```sh
 dart pub get
@@ -414,119 +365,27 @@ dart analyze --fatal-infos
 dart test
 ```
 
-In a source checkout, follow `doc/NATIVE_CI.md` to use the pinned SDK locks
-and check the API snapshot. The separate workflow in
-`.github/workflows/native-qualification.yml` runs disposable Kafka brokers.
-See `doc/NATIVE_QUALIFICATION.md` for the local commands, test selection
-and evidence retained by each job.
-
-The ordinary test run skips real-broker tests. Run those explicitly using Java 17+
-and a SHA512-verified official Kafka **4.0.2** binary distribution:
+For real-broker tests, both scripts require Bash, Python 3, Java 17+ and a
+SHA-512-verified Kafka 4.0.2 distribution. Set `KAFKA_HOME` to the extracted
+directory. The secure script also needs OpenSSL. The scripts start their own
+loopback brokers in a disposable environment. Never point them at a live
+cluster or supply real credentials.
 
 ```sh
-export KAFKA_HOME=/absolute/path/to/kafka_2.13-4.0.2
-# Optional, place ephemeral fixture data on a disk with enough space:
-export KAFKA_TEST_RUN_ROOT=/absolute/path/to/broker-runs
 bash tool/run_broker_integration.sh
-```
-
-The fixture binds loopback ports 19092/19093 by default, creates isolated topics,
-checks byte/Unicode/header/tombstone/offset roundtrips, `acks=0`, broker errors,
-and verifies **both directions against official Java console clients**. It stops
-its own broker and removes broker data on success/failure. Diagnostic logs remain.
-No Docker or external cluster credentials are needed. See the script for overrides.
-
-For secured integration, OpenSSL and Python 3 are also required:
-
-```sh
 bash tool/run_secure_broker_integration.sh
 ```
 
-It creates one-day local CA/server certificates and random synthetic credentials
-in a private temporary directory, checks TLS trust/hostname/authentication failures
-and Java interoperability, then deletes keys, credentials, broker configuration
-and data on success/failure. Only sanitized test summaries remain. Never point
-these fixtures at production infrastructure or provide real credentials.
-
-The separate `bash tool/run_mtls_broker_integration.sh` opts into
-`ssl.client.auth=required`, creates ephemeral client identities, and checks SSL,
-SASL_SSL, strict server validation and scoped stable reads. It is not part of the
-historical server-only TLS/SASL matrix. See [mTLS](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/MTLS.md).
-
-At source **1199abd**, Kafka **4.4.0** separately passed all ten required-client-auth
-cases on each of Dart **3.2.6** and **3.12.0** on Linux x64, 20 real passes total.
-This is distinct from the older 4.0.2/81761d2 checks. Java setup smoke is not a
-consumer consume-back oracle, and these observations do not qualify production
-PKI, mobile, failover or endurance. See the [exact-source limits](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/MTLS.md#later-exact-source-checks-on-2026-11-04-kafka-440).
-
-## Operational recovery checks
-
-Python 3 is also needed for the disposable crash/restart and cluster fixtures:
-
-```sh
-python3 tool/run_operational_integration.py
-KAFKA_SOAK_SECONDS=300 python3 tool/run_operational_integration.py
-python3 tool/run_guarded_soak.py
-python3 tool/run_cluster_integration.py
-python3 tool/run_secure_cluster_integration.py
-python3 tool/run_network_fault_integration.py
-python3 tool/run_tls_network_fault_integration.py
-```
-
-They exercise same-client process-crash recovery, real long-poll cancellation and
-request deadlines, repeated close, concurrent record/offset verification, and a
-replicated three-node leader change. The cluster uses explicit recovery budgets
-and bounded application-level read polling; it does not promise uninterrupted
-service or that one default-budget call spans an election. Secured cluster tests
-cover both TLS-only and SASL-over-TLS client traffic; local controller/inter-broker
-fixture traffic remains plaintext. A separate plaintext proxy verifies lost
-Produce acknowledgements, blackholed traffic, forced disconnects and delayed,
-fragmented replies. An opaque ciphertext proxy repeats those faults for both
-TLS-only and SASL-over-TLS clients without decrypting traffic. Lost-acknowledgement
-checks use unique stored markers and contiguous sentinel offsets; they do not
-claim the encrypted proxy can count Kafka requests. No Produce is replayed.
-The guarded Linux soak defaults to 30 minutes, records minute-by-minute progress,
-and stops on sampled RSS/host-resource thresholds. These are safety stops, not
-hard memory limits or a capacity certification.
-For a framework-free memory control, use the standalone probe described in
-`doc/V1_READINESS.md` in the source checkout. Source and cached test-runner entrypoints
-have materially different RSS overhead; record the runner when comparing results.
-See `doc/V1_READINESS.md` in the source checkout for setup, precise scope, remaining gates
-and the current verification receipt. Never use these fixtures on a live cluster.
-
-## Scope limits
-
-SCRAM/OAuth/Kerberos, SASL reauthentication and ACL-management
-workflows; general/unbounded group recovery and complete processing/commit management;
-compression;
-transactions/idempotence;
-automatic Produce replay; independent-host/network-partition and kernel packet-loss
-tests, load/capacity certification;
-other Kafka releases; packaged Flutter desktop/mobile applications, real OS
-suspension/termination, macOS/iOS/Android/Windows or non-x64 runtime verification.
-The headless Flutter evidence is limited to the cases in
-runtime compatibility (`doc/RUNTIME_COMPATIBILITY.md`). Browser targets are unsupported.
-Server-side ACLs still determine what an authenticated principal may do.
-Do not expose plaintext listeners publicly. The runtime/platform matrix is only
-what the verification receipt explicitly tested. Run `dart doc` for current API
-documentation; the old generated snapshot is excluded from publication.
-
-## Protocol sources
-
-- [Kafka 4.0 record format](https://kafka.apache.org/40/implementation/message-format/)
-- [Official versioned protocol schemas](https://github.com/apache/kafka/tree/4.0.2/clients/src/main/resources/common/message)
-- [Kafka 4.0 quickstart](https://kafka.apache.org/40/getting-started/quickstart/)
-- [Kafka SASL security](https://kafka.apache.org/40/security/authentication-using-sasl/)
-- [Dart SecureSocket](https://api.dart.dev/dart-io/SecureSocket/connect.html)
-- [Dart Socket API](https://api.dart.dev/dart-io/Socket-class.html)
+See [native CI](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_CI.md)
+for the SDK locks and [Kafka qualification](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_QUALIFICATION.md)
+for the Java interoperability, failover, fault and endurance tests. The four
+30-minute endurance runs passed on release candidate `6fc96c7`. The `v1.0.0`
+tag ran the shorter checks.
 
 ## License
 
-The original client code is copyright Livnium and licensed under the Apache
-License, Version 2.0. See `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md` in the
-source/package. Third-party material retains its own ownership and license.
-
-The project is maintained at
-https://github.com/Livnium/kafka_client. Report issues at
-https://github.com/Livnium/kafka_client/issues. See `doc/RELEASING.md` for the
-release checklist and the support limitations above before using the package.
+Copyright Livnium. The original client code is licensed under the Apache
+License, Version 2.0. See [LICENSE](https://github.com/Livnium/kafka_client/blob/v1.0.0/LICENSE),
+[NOTICE](https://github.com/Livnium/kafka_client/blob/v1.0.0/NOTICE) and
+[third-party notices](https://github.com/Livnium/kafka_client/blob/v1.0.0/THIRD_PARTY_NOTICES.md).
+Third-party material retains its own ownership and license.
