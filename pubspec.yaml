@@ -1,6 +1,6 @@
 name: kafka_client
 description: Native Dart Kafka client for producing, fetching and subscribing to records with explicit offsets, TLS and SASL PLAIN over TLS.
-version: 1.0.0-rc.1
+version: 1.0.0
 repository: https://github.com/Livnium/kafka_client
 issue_tracker: https://github.com/Livnium/kafka_client/issues
 topics:

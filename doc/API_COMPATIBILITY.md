@@ -1,6 +1,6 @@
 # Native client API compatibility
 
-[The baseline](../tool/public_api.txt) records the proposed v1 declarations
+[The baseline](../tool/public_api.txt) records the v1 declarations
 exported by [kafka_client.dart](../lib/kafka_client.dart). It includes declared
 parameter defaults, nullability, constructors, fields, getters, setters, methods
 and enum order. The inherited `KafkaResponse` section covers the base used for

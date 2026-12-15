@@ -1,7 +1,7 @@
-## 1.0.0-rc.1
+## 1.0.0
 
-- Define a native client release candidate for Linux x64, Dart 3.2.6 and
-  3.12.0, and Kafka 4.0.2. Keep the core runtime dependency-free. Classic
+- Stabilize the native client API on Linux x64 with Dart 3.2.6 or 3.12.0
+  and Kafka 4.0.2. The core has no runtime package dependencies. Classic
   consumer groups and raw protocol access remain experimental.
 - Record the high-level API signatures and defaults. CI checks changes on
   both SDKs using the analyzer as a development dependency.

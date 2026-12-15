@@ -17,8 +17,8 @@ This checklist is preparation, **not permission to publish**.
 4. Published 0.1.1 changed the README title, with no client code changes from
    0.1.0. Later source adds native request-snapshot/response-validation hardening
    and version-selectable fixture work, with separate source-specific
-   qualification results. The checkout now proposes a scoped 1.0.0-rc.1.
-   See [the candidate contract](NATIVE_V1_SCOPE.md) and keep each result tied
+   qualification results. Version 1.0.0 stabilizes the high-level native API.
+   See [the v1 contract](NATIVE_V1_SCOPE.md) and keep each result tied
    to its exact inputs. Package metadata alone cannot establish publication.
 
 ## Before promoting the candidate

@@ -1,7 +1,6 @@
-# Operational readiness and remaining v1 gates
+# Operational readiness for native 1.0.0
 
-The current source is the **1.0.0-rc.1 native candidate**. See
-[the candidate contract](NATIVE_V1_SCOPE.md) for support decisions and
+See [the v1 contract](NATIVE_V1_SCOPE.md) for support decisions and
 [the real-broker workflow](NATIVE_QUALIFICATION.md) for the release checks.
 This page preserves earlier source-specific operational results and limitations.
 Publication is a separate, author-approved action under [RELEASING.md](RELEASING.md).
@@ -156,7 +155,7 @@ a write failure is not converted into a silent retry.
   fallback and application-coordinated recovery after metadata convergence.
   Immediate Fetch can still reach a stale leader and fail TLS terminally. These
   are separate result categories, not a closed transparent-failover gate; see
-  [TLS_BOOTSTRAP_FALLBACK.md](TLS_BOOTSTRAP_FALLBACK.md). The candidate keeps fallback opt-in. The additional
+  [TLS_BOOTSTRAP_FALLBACK.md](TLS_BOOTSTRAP_FALLBACK.md). Version 1.0.0 keeps fallback opt-in. The additional
   default-disabled Fetch policy in [TLS_FETCH_RECOVERY.md](TLS_FETCH_RECOVERY.md)
   is a separate candidate, with operation-local rejection and bounded refresh;
   its explicit configuration is not a default-policy or hard-deadline claim.
@@ -176,7 +175,7 @@ a write failure is not converted into a silent retry.
   added broker versions have not inherited the full fault/endurance results.
   Same-host processes are not independent
   failure domains. Broker process crashes do not simulate host power loss.
-- The candidate keeps the existing request deadlines. High-level Produce and
+- Version 1.0.0 keeps the existing request deadlines. High-level Produce and
   Fetch have no operation-wide cancellation. Subscription cancellation awaits
   any in-progress Fetch. Manual checkpoints require application-level writer
   coordination and processing discipline. Additional automatic resets,

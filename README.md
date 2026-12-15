@@ -4,16 +4,16 @@ Produce and fetch binary Kafka records, subscribe to specific partitions and
 save processed offsets on the broker. The client uses native Dart sockets and
 has no runtime package dependencies.
 
-**1.0.0-rc.1 is a release candidate.** The v1 target is Linux x64 with Dart
-3.2.6 or 3.12.0 and Kafka 4.0.2. The support boundary and release checks are
-in `doc/NATIVE_V1_SCOPE.md`. This candidate has no production capacity or
-cross-host availability guarantee.
+**Version 1.0.0** supports Linux x64 with Dart 3.2.6 or 3.12.0 and Kafka
+4.0.2. See [the v1 contract](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_V1_SCOPE.md)
+for the supported APIs and release checks. The single-host tests establish
+no production capacity or cross-host availability guarantee.
 
 ## Choosing an API
 
 | Import | Scope |
 | --- | --- |
-| `package:kafka_client/kafka_client.dart` | Proposed v1 API for explicit partitions and offsets, manual checkpoints, plaintext, verified TLS and optional SASL PLAIN over TLS |
+| `package:kafka_client/kafka_client.dart` | Stable v1 API for explicit partitions and offsets, manual checkpoints, plaintext, verified TLS and optional SASL PLAIN over TLS |
 | `package:kafka_client/kafka_group.dart` | Experimental classic membership, processing and bounded rejoin |
 | `package:kafka_client/kafka_protocol.dart` | Experimental protocol types and low-level `KafkaClient.send` |
 

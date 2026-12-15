@@ -1,13 +1,12 @@
 # Native v1 scope and release gates
 
-**Candidate 1.0.0-rc.1** targets native Dart on Linux x64 with Kafka 4.0.2.
+**Version 1.0.0** supports native Dart on Linux x64 with Kafka 4.0.2.
 Use this document for the compatibility decisions and the
 [qualification guide](NATIVE_QUALIFICATION.md) for the runnable checks.
-Release approval and a stable support commitment are still pending.
 
-## Candidate contract
+## Stable v1 contract
 
-| Area | Included in the proposed stable surface |
+| Area | Supported in 1.0.0 |
 | --- | --- |
 | Runtime | Dart VM on Linux x64. Test Dart 3.2.6 and 3.12.0. Keep the SDK constraint `^3.2.6`. |
 | Broker | Apache Kafka 4.0.2. The local release jobs use disposable single-node and replicated three-node fixtures. |
@@ -34,7 +33,7 @@ Local process and proxy tests share one host. There is no guarantee of
 cross-host resilience, throughput, permanent delivery, automatic recovery
 from every fault or exactly-once side effects.
 
-## Promotion checklist
+## Release verification checklist
 
 Run these checks on the exact revision selected for release. Preserve the
 results and exclusions with that revision. Changing package metadata creates
@@ -103,4 +102,4 @@ PKI lifecycle, failover or endurance, or make the stock grace fixture mTLS-aware
 Strict-default TLS termination during some failover sequences is a documented
 availability limit, not a claim that transparent failover passed. Default-off
 bootstrap/Fetch/coordinator recovery policies have narrower, separate contracts.
-The candidate keeps these policies explicit and tests terminal and recovered outcomes separately.
+Version 1.0.0 keeps these policies explicit and tests terminal and recovered outcomes separately.
