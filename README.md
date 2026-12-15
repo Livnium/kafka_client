@@ -6,15 +6,15 @@
 directly to brokers over `dart:io` sockets. It has **zero runtime package
 dependencies** and requires no FFI, JVM or proxy on the client side.
 
-Produce and fetch records, subscribe to explicit partitions one record or
-one batch at a time, and save the next offset on the broker.
+Produce records, read from specific partitions and save your next offset
+on the broker. **New in 1.1.0**, the [`subscribeBatches()`](#process-a-batch-at-a-time)
+method delivers a list of records in one stream event so you can process
+them together and checkpoint once.
 
-[pub.dev](https://pub.dev/packages/kafka_client) · [API reference](https://pub.dev/documentation/kafka_client/latest/) · [Examples](https://github.com/Livnium/kafka_client/tree/v1.0.0/example) · [Report an issue](https://github.com/Livnium/kafka_client/issues)
+[pub.dev](https://pub.dev/packages/kafka_client) · [API reference](https://pub.dev/documentation/kafka_client/latest/) · [Examples](https://github.com/Livnium/kafka_client/tree/a8df72fc08f04bf0c7581982d99608658230ebd1/example) · [Report an issue](https://github.com/Livnium/kafka_client/issues)
 
 **Version 1.1.0** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
 tested Dart SDKs are 3.2.6 and 3.12.0. The package declares `^3.2.6`.
-Use [`subscribeBatches()`](#process-a-batch-at-a-time) to process a list of
-records and save one checkpoint per batch.
 The [v1 support contract](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_V1_SCOPE.md)
 defines the stable API and the limits of that testing.
 
@@ -25,6 +25,21 @@ Add the package from your Dart project directory.
 ```sh
 dart pub add kafka_client
 ```
+
+Batch subscriptions require `kafka_client` 1.1.0 or later. If your project
+resolves to 1.0.x, you can try the 1.1.0 source in a local project by using
+this dependency in `pubspec.yaml` and running `dart pub get`.
+
+```yaml
+dependencies:
+  kafka_client:
+    git:
+      url: https://github.com/Livnium/kafka_client.git
+      ref: a8df72fc08f04bf0c7581982d99608658230ebd1
+```
+
+Existing `subscribe()` calls keep their behavior. If you implement
+`KafkaClient` directly, add `subscribeBatches()` or regenerate your mocks.
 
 ## Example
 
@@ -82,7 +97,7 @@ dart run bin/kafka_example.dart
 
 On a new topic, expect `Offset 0: Hello 🌍`. If the record is not visible yet,
 retry only the Fetch at the same offset. Rerunning the program writes another
-record. The [secure example](https://github.com/Livnium/kafka_client/blob/v1.0.0/example/kafka_client_secure_example.dart)
+record. The [secure example](https://github.com/Livnium/kafka_client/blob/a8df72fc08f04bf0c7581982d99608658230ebd1/example/kafka_client_secure_example.dart)
 shows how to poll with a bounded number of attempts.
 
 Keys and values are bytes. A null value is a tombstone, distinct from an empty
@@ -93,6 +108,15 @@ If you cloned the repository, you can use the same broker and topic with
 `dart run example/kafka_client_example.dart` after running `dart pub get`.
 
 ## Choosing an API
+
+| Task | Use | What you receive |
+| --- | --- | --- |
+| Read once from a known position | [`fetch()`](#look-up-an-explicit-starting-position) | One `FetchResponse`, which may be empty |
+| Process and checkpoint individual records | [`subscribe()`](#subscribe-to-explicit-partitions) | One `KafkaTopicRecord` per visible record |
+| Write to a database or process records in bulk | [`subscribeBatches()`](#process-a-batch-at-a-time) | One `KafkaTopicBatch` per partition Fetch with visible records |
+
+Both subscription methods take the same `startOffsets` map. Your application
+chooses when to [save progress](#explicit-broker-stored-checkpoints).
 
 | Import | Scope |
 | --- | --- |
@@ -181,7 +205,7 @@ stops all its streams.
 
 A subscription retries eligible transient reads while active. Authentication
 failures, invalid responses, resource limits and out-of-range offsets can end
-the stream. The [subscription example](https://github.com/Livnium/kafka_client/blob/v1.0.0/example/subscribe_example.dart)
+the stream. The [subscription example](https://github.com/Livnium/kafka_client/blob/a8df72fc08f04bf0c7581982d99608658230ebd1/example/subscribe_example.dart)
 writes one record, reads it and shows the next offset in memory. To try it
 from the repository root with the topic above, run
 `KAFKA_TOPIC=dart-example dart run example/subscribe_example.dart`.
@@ -212,6 +236,11 @@ Future<void> consumeBatches(
 ```
 
 One Fetch can contain several producer batches. `maxBytes` is a soft limit.
+The client delivers available records without waiting for a batch to fill.
+Empty or control-only responses produce no event. See the
+[subscription guide](https://github.com/Livnium/kafka_client/blob/a8df72fc08f04bf0c7581982d99608658230ebd1/doc/TOPIC_SUBSCRIPTION.md)
+for details on ordering, retries and cancellation.
+
 Save `nextOffset` only after the entire batch succeeds. It accounts for gaps
 and filtered control records. If processing fails partway through, restarting
 from the previous checkpoint can replay records.
@@ -224,10 +253,12 @@ partition. These calls do not join a consumer group or coordinate ownership.
 1. Read `client.committedOffsets(groupId, topic, partitions: {0})`. A null
    entry means the broker returned no checkpoint for that partition. Choose
    an initial offset explicitly. Propagate read failures.
-2. Subscribe from the saved `nextOffset`. After processing an event from
-   partition 0, await
-   `client.commitOffsets(groupId, topic, nextOffsets: {0: event.offset + 1})`.
-   Commit sequentially so an older write cannot overwrite newer progress.
+2. Subscribe from the saved position. After processing a record, save
+   `event.offset + 1`. After processing a whole batch, save `batch.nextOffset`.
+   For example, await
+   `client.commitOffsets(groupId, topic, nextOffsets: {batch.partition: batch.nextOffset})`
+   before advancing to the next batch. Commit sequentially so an older write
+   cannot overwrite newer progress.
 3. If processing succeeds but committing fails, the next run may repeat the
    work. Make the handler idempotent. `KafkaOffsetCommitException` preserves
    partial results when individual partitions fail.
@@ -293,7 +324,7 @@ control and logs.
 | `dart run example/kafka_client_secure_example.dart` | Writes one record to partition 0 and verifies it at the acknowledged offset. |
 | `dart run example/checkpoint_example.dart` | Requires a dedicated `KAFKA_GROUP_ID` and two available records on partition 0. Processes and commits one record, then resumes with a fresh client and repeats. |
 
-The [checkpoint example](https://github.com/Livnium/kafka_client/blob/v1.0.0/example/checkpoint_example.dart)
+The [checkpoint example](https://github.com/Livnium/kafka_client/blob/a8df72fc08f04bf0c7581982d99608658230ebd1/example/checkpoint_example.dart)
 uses the earliest retained offset when no checkpoint exists. It changes the
 group's saved position. Never use an active managed group's ID.
 
@@ -419,8 +450,8 @@ bash tool/run_broker_integration.sh
 bash tool/run_secure_broker_integration.sh
 ```
 
-See [native CI](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_CI.md)
-for the SDK locks and [Kafka qualification](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_QUALIFICATION.md)
+See [native CI](https://github.com/Livnium/kafka_client/blob/a8df72fc08f04bf0c7581982d99608658230ebd1/doc/NATIVE_CI.md)
+for the SDK locks and [Kafka qualification](https://github.com/Livnium/kafka_client/blob/a8df72fc08f04bf0c7581982d99608658230ebd1/doc/NATIVE_QUALIFICATION.md)
 for the Java interoperability, failover, fault and endurance tests. The four
 30-minute endurance runs passed on release candidate `6fc96c7`. The `v1.0.0`
 tag ran the shorter checks.
