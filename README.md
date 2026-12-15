@@ -1,14 +1,17 @@
-# kafka_client for native Dart
+# kafka_client — Apache Kafka in pure Dart
 
 [![Native Dart CI on main](https://github.com/Livnium/kafka_client/actions/workflows/native-ci.yml/badge.svg?branch=main)](https://github.com/Livnium/kafka_client/actions/workflows/native-ci.yml?query=branch%3Amain)
 
-Produce and fetch Apache Kafka records, subscribe to specific partitions and
-save the next offset on the broker. The client uses native Dart sockets and
-has no runtime package dependencies.
+`kafka_client` implements the Kafka wire protocol in **pure Dart** and connects
+directly to brokers over `dart:io` sockets. It has **zero runtime package
+dependencies** and requires no FFI, JVM or proxy on the client side.
+
+Produce and fetch records, subscribe to specific partitions and save the
+next offset on the broker.
 
 [pub.dev](https://pub.dev/packages/kafka_client) · [API reference](https://pub.dev/documentation/kafka_client/latest/) · [Examples](https://github.com/Livnium/kafka_client/tree/v1.0.0/example) · [Report an issue](https://github.com/Livnium/kafka_client/issues)
 
-**Version 1.0.2** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
+**Version 1.0.3** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
 tested Dart SDKs are 3.2.6 and 3.12.0. The package declares `^3.2.6`.
 This documentation update keeps the client code and examples from 1.0.0.
 The [v1 support contract](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_V1_SCOPE.md)

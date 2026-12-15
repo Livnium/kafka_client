@@ -1,3 +1,8 @@
+## 1.0.3
+
+- Highlight the pure Dart Kafka wire protocol implementation and zero runtime
+  package dependencies in the README and package description. Client code is unchanged.
+
 ## 1.0.2
 
 - Add a live Native Dart CI badge to the README that links to workflow runs
