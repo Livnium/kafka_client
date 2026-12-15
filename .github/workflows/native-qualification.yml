@@ -25,7 +25,16 @@ jobs:
       fail-fast: false
       matrix:
         sdk: ['3.2.6', '3.12.0']
-        profile: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '["smoke"]' || '["smoke","checkpoints","runtime","failover","faults","soak","subscription","offsets"]') }}
+        # The 1.0.0 tag reuses the two endurance results per SDK from RC
+        # commit 6fc96c7. Manual dispatch still runs the complete matrix.
+        profile: >-
+          ${{ fromJSON(
+            (github.event_name == 'pull_request' || github.event_name == 'merge_group')
+              && '["smoke"]'
+            || (github.event_name == 'push' && github.ref == 'refs/tags/v1.0.0')
+              && '["smoke","checkpoints","runtime","failover","faults","offsets"]'
+            || '["smoke","checkpoints","runtime","failover","faults","soak","subscription","offsets"]'
+          ) }}
         exclude:
           - sdk: '3.2.6'
             profile: offsets

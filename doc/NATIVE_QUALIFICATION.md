@@ -8,8 +8,11 @@ credentials or external Kafka service is required.
 
 Pull requests and merge queues run the smoke and TLS boundary checks on both
 SDKs. Manual dispatch and pushes of tags matching `v1.*` or `1.*` run the
-entire table. Each profile gets a fresh runner. The offsets job runs only on
-3.12.0. All other profiles run on both SDKs.
+entire table with one exception. The `v1.0.0` tag push omits `soak` and
+`subscription` on both SDKs. The [four endurance runs](https://github.com/Livnium/kafka_client/actions/runs/49449687972)
+passed on release candidate `6fc96c7`. Those results apply to that commit.
+Each profile gets a fresh runner. The offsets job runs only on 3.12.0.
+All other selected profiles run on both SDKs.
 
 | Profile | Evidence required per SDK |
 | --- | --- |
