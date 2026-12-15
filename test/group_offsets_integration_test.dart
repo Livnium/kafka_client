@@ -91,8 +91,10 @@ void main() {
         () async {
       final client = make();
       final group = _group('resume');
+      final before = await client.listOffsets(topic!,
+          position: KafkaOffsetPosition.latest);
       final produced = await client.produce(
-          topic!,
+          topic,
           [
             KafkaRecord(value: utf8.encode('processed')),
             KafkaRecord(value: utf8.encode('remaining')),
@@ -100,6 +102,13 @@ void main() {
           acks: -1);
       final start =
           produced!.responses.single.partitionResponses.single.baseOffset;
+      expect(before.topics.single.partitions.single.offset, start);
+      final earliest = await client.listOffsets(topic,
+          position: KafkaOffsetPosition.earliest);
+      final latest =
+          await client.listOffsets(topic, position: KafkaOffsetPosition.latest);
+      expect(earliest.topics.single.partitions.single.offset, 0);
+      expect(latest.topics.single.partitions.single.offset, start + 2);
       final first = await client
           .subscribe(topic, startOffsets: {0: start})
           .take(1)
@@ -208,10 +217,25 @@ void main() {
     test('acknowledged offset survives fixture crash and persisted restart',
         () async {
       final group = _group('restart');
+      final javaGroup = _group('java-restart');
+      final bootstrap = '127.0.0.1:$port';
       final client = make();
       await client.findGroupCoordinator(group);
       await client.commitOffsets(group, topic!,
           nextOffsets: {0: 987}, metadata: 'before-crash');
+      if (classpath != null) {
+        expect(
+            await oracle([
+              'commit',
+              bootstrap,
+              javaGroup,
+              topic,
+              '0',
+              '654',
+              base64.encode(utf8.encode('java-before-crash'))
+            ]),
+            ['ORACLE_COMMITTED']);
+      }
       await fixture.idle(client);
       try {
         await fixture.control(control!, 'crash');
@@ -223,6 +247,16 @@ void main() {
           (await fresh.committedOffsets(group, topic, partitions: {0}))[0]!;
       expect(value.nextOffset, 987);
       expect(value.metadata, 'before-crash');
+      if (classpath != null) {
+        expect(await oracle(['read', bootstrap, group, topic, '0']), [
+          'ORACLE_OFFSET 987 -1 ${base64.encode(utf8.encode('before-crash'))}'
+        ]);
+        final java = (await fresh
+            .committedOffsets(javaGroup, topic, partitions: {0}))[0]!;
+        expect(java.nextOffset, 654);
+        expect(java.metadata, 'java-before-crash');
+        print('Java and Dart verified both committed offsets after restart');
+      }
     }, timeout: const Timeout(Duration(minutes: 3)));
   },
       skip: port == null || topic == null || control == null

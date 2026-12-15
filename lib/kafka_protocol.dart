@@ -1,4 +1,4 @@
-/// Advanced, explicitly versioned Kafka protocol requests and responses.
+/// Experimental, explicitly versioned Kafka protocol requests and responses.
 ///
 /// Requests are single-use. [KafkaClient.send] does not select a partition leader
 /// or negotiate a version for caller-constructed requests. Prefer the high-level

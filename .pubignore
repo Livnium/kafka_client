@@ -27,3 +27,12 @@ lib/src/utils/
 # Local Python fixture bytecode is never source or publication payload.
 __pycache__/
 *.pyc
+# Older guard tests could leave empty mock directories at the package root.
+/<MagicMock name='run_operational_integration.ROOT.*/
+
+# Release checks that require the checkout, CI locks or publication rules.
+tool/check_boundaries.sh
+tool/run_native_qualification.py
+tool/test_native_qualification.py
+tool/check_release_payload.py
+tool/test_release_payload.py

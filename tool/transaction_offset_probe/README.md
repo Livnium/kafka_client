@@ -90,6 +90,26 @@ Other cases leave the transaction unresolved until attempts/deadline exhaust,
 or cancel/close the operation and verify no additional reads for more than two
 retry-delay intervals. All cases check cleared client resource counters.
 
+### Intentional transport shutdown
+
+The relay marks one client-facing connection immediately before calling
+`token.cancel()` or `client.close()`. It must have flushed the second distinct
+stable v7 response with error 88, with no pending responses or later requests.
+Flushing proves forwarding at the relay. It does not prove that the client
+decoded the second response before cancellation.
+
+Token cancellation and explicit client close both stop the stable read and
+close its dedicated TLS socket. This Linux fixture allows at most one downstream
+`SocketException` with `ECONNRESET` (errno 104) after either action. It also
+allows `EPIPE` (errno 32) for explicit close only, under the same one-event
+limit. A clean shutdown is also valid. The Dart test checks the requested
+terminal error, settled counters and absence of later reads before transaction
+resolution. The Python verifier matches the arm and any transport event to
+the second wire receipt's connection ID and checks the callback, action,
+unchanged request and response counts, and event ordering. Unarmed, duplicate,
+upstream or mismatched errors fail the run. Run the verifier with Python
+assertions enabled.
+
 This controlled routing fixture is not transparent network-failover evidence,
 full Java Admin API parity, or a security certification. Synthetic metadata
 visibility says nothing about end-to-end application record processing gaps.

@@ -1,60 +1,36 @@
-# kafka_client - native Dart Kafka foundation
+# kafka_client for native Dart
 
-A continuation of the original Dart TCP Kafka implementation, now with a tested
-produce/fetch foundation with validated TLS and optional SASL PLAIN authentication.
-Explicit partition subscriptions build on the same read path.
-**Experimental; not a production-ready client.**
+Produce and fetch binary Kafka records, subscribe to specific partitions and
+save processed offsets on the broker. The client uses native Dart sockets and
+has no runtime package dependencies.
 
-## Verified compatibility
+**1.0.0-rc.1 is a release candidate.** The v1 target is Linux x64 with Dart
+3.2.6 or 3.12.0 and Kafka 4.0.2. The support boundary and release checks are
+in `doc/NATIVE_V1_SCOPE.md`. This candidate has no production capacity or
+cross-host availability guarantee.
 
-This **0.1.2 release candidate remains experimental**. It adds native
-request-snapshot and response-validation hardening, bounded Fetch handling,
-explicit offset lookup, opt-in missing-position resolution, optional client TLS
-identities and opt-in graceful managed-consumer stop since published 0.1.1.
-The qualifications below retain their exact historical source identities;
-setting a version does not prove publication or production readiness.
-See the [native v1 scope and gates](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/NATIVE_V1_SCOPE.md).
+## Choosing an API
 
-On Linux x64 with **Dart 3.12.0**, native source **6f828d3** passed **4 plaintext and
-68 TLS/SASL-over-TLS cases per exact Kafka version**: **4.0.0, 4.0.2, 4.1.2,
-4.2.2, 4.3.2 and 4.4.0**. Independent official Java producer/consumer oracles
-also passed. These are single-node loopback results, not every 4.x release or
-the full fault/endurance matrix. See [broker qualification](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/BROKER_QUALIFICATION.md)
-for source identity, case lists, reproduction and limits.
+| Import | Scope |
+| --- | --- |
+| `package:kafka_client/kafka_client.dart` | Proposed v1 API for explicit partitions and offsets, manual checkpoints, plaintext, verified TLS and optional SASL PLAIN over TLS |
+| `package:kafka_client/kafka_group.dart` | Experimental classic membership, processing and bounded rejoin |
+| `package:kafka_client/kafka_protocol.dart` | Experimental protocol types and low-level `KafkaClient.send` |
 
-That pre-response-hardening library/test snapshot passed **1,058 tests with 360
-external-fixture skips on each of Dart 3.2.6 and 3.12.0**, with clean analyzers.
-Skipped tests are not real-broker evidence. Historical Kafka 4.0.2 operational
-and replicated three-node results on both SDKs remain evidence for their own
-source snapshots, not automatic validation of every later change.
+Use uncompressed magic-2 records and read-uncommitted Fetch. Keep one writer
+per manual checkpoint. A failed Produce or commit may already have reached
+Kafka. The client never automatically replays either write.
 
-After response-validation hardening, source **0d0c800** separately passed
-**4 plaintext and 9 secure cases on each of Kafka 4.0.0 and 4.4.0**, plus four
-official Java consume-back checks in total, on Dart 3.12.0/Linux x64. These
-representative checks do not extend the earlier six-version or 68-case secure
-matrix to the newer source. See [broker qualification](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/BROKER_QUALIFICATION.md).
+A failed TLS handshake stops discovery by default, even when another broker
+is healthy. Optional fallback validates every replacement independently.
+The reliability section below explains the recovery and cancellation limits.
 
-Later [source-specific observations](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/QUALIFICATION_OBSERVATIONS.md) include
-coordinator loss on 4.0.2/4.4.0, plus network faults and a distinct paced
-30-minute subscription pass on 4.0.2 at **a9c5d12**. Its four-worker operational soak
-remained resource-stopped and incomplete. Plaintext earliest/latest boundary
-comparisons passed at **39a02aa**, followed by 14 missing-position policy cases
-at **4701dd6**, each on 4.0.2/4.4.0. These targeted results do not qualify every
-feature or historical matrix on the latest source.
+The SDK constraint remains `^3.2.6`. Browser and Flutter Web targets lack
+the required `dart:io` socket transport. Packaged Flutter apps and additional
+operating systems are outside this release target. Earlier tests on six Kafka
+versions apply to the revisions listed in `doc/BROKER_QUALIFICATION.md`.
 
-The runtime SDK constraint remains `^3.2.6`; other SDK versions have not been
-individually tested. All public entrypoints require native `dart:io` sockets.
-Browser targets, including Flutter Web, are unsupported and deferred. Nine
-historical real-broker cases passed in a Linux x64 headless Flutter 3.44.0 test
-engine with Dart 3.12.0. This is not packaged desktop/mobile or real OS lifecycle
-validation. See [runtime compatibility](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/RUNTIME_COMPATIBILITY.md).
-
-Historical release preparation on macOS arm64 with Dart 3.12.0 passed 1,044 tests; 360
-external-fixture cases were skipped. Six initial TLS fixture failures were
-resolved by adding the macOS-required `serverAuth` certificate extension to the
-owned test certificate. Untrusted-certificate and wrong-hostname rejection tests
-also pass; client TLS verification was not changed. This unit-test run does not
-establish real-broker, packaged-app or production support on macOS.
+## Wire compatibility
 
 Implemented high-level APIs deliberately use these versions:
 
@@ -197,7 +173,14 @@ adds bounded read-only retries of unstable-offset error 88, requiring stable
 reads; see `doc/GROUP_UNSTABLE_OFFSETS.md`. See `doc/GROUP_STABLE_OFFSETS.md` for waiting,
 capability and safety limits, and read `doc/GROUP_OFFSETS.md` before using these APIs.
 
-## Classic-group protocol requests
+For a runnable example, use `example/checkpoint_example.dart` with the secure
+configuration below and a dedicated `KAFKA_GROUP_ID`. Preload two records on
+partition 0. It processes one record, commits its next offset, closes the
+client, then repeats with a fresh client. A failed handler leaves that record
+available for replay. A missing checkpoint selects the earliest retained
+position explicitly. Reconcile an uncertain commit before retrying.
+
+## Experimental classic-group protocol requests
 
 The advanced `kafka_protocol.dart` import now includes dynamic-member classic
 JoinGroup, SyncGroup, Heartbeat and LeaveGroup requests, consumer subscription/
@@ -211,7 +194,7 @@ ownership. Existing `subscribe()` and `commitOffsets()` behavior is unchanged.
 Read `doc/CLASSIC_GROUP_PROTOCOL.md` for required lifecycle and timeout handling
 before building a controller with these requests.
 
-## Single-generation membership and bounded delivery
+## Experimental single-generation membership and bounded delivery
 
 The separate `kafka_group.dart` entrypoint adds `KafkaGroupSession`: one classic
 Join/Sync generation, eager range assignment, independent heartbeats on an owned
@@ -285,7 +268,7 @@ Internal `src/` libraries are not stable API.
 | --- | --- |
 | Plaintext | Retained for compatibility/local fixtures; never sends SASL credentials |
 | TLS, server authenticated | System roots or explicit custom CA; hostname validation mandatory |
-| TLS + SASL PLAIN | Qualified in the exact single-node broker matrix above |
+| TLS + SASL PLAIN | Requires a strictly verified TLS connection |
 | SASL over plaintext | Rejected before connection/authentication |
 | Optional mutual TLS | Separate source-specific 4.0.2/4.4.0 checks; see [mTLS contract](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/MTLS.md) |
 | SCRAM, OAuth, Kerberos, SASL reauthentication | Not implemented |
@@ -431,9 +414,11 @@ dart analyze --fatal-infos
 dart test
 ```
 
-The [native CI baseline](https://github.com/Livnium/kafka_client/blob/release/0.1.2/doc/NATIVE_CI.md) defines pinned SDK/dependency checks
-and reports external-fixture skips separately. Its ordinary regressions are not
-a substitute for the real-broker qualification below.
+In a source checkout, follow `doc/NATIVE_CI.md` to use the pinned SDK locks
+and check the API snapshot. The separate workflow in
+`.github/workflows/native-qualification.yml` runs disposable Kafka brokers.
+See `doc/NATIVE_QUALIFICATION.md` for the local commands, test selection
+and evidence retained by each job.
 
 The ordinary test run skips real-broker tests. Run those explicitly using Java 17+
 and a SHA512-verified official Kafka **4.0.2** binary distribution:
@@ -509,7 +494,7 @@ have materially different RSS overhead; record the runner when comparing results
 See `doc/V1_READINESS.md` in the source checkout for setup, precise scope, remaining gates
 and the current verification receipt. Never use these fixtures on a live cluster.
 
-## Not implemented / not verified
+## Scope limits
 
 SCRAM/OAuth/Kerberos, SASL reauthentication and ACL-management
 workflows; general/unbounded group recovery and complete processing/commit management;
@@ -541,7 +526,7 @@ The original client code is copyright Livnium and licensed under the Apache
 License, Version 2.0. See `LICENSE`, `NOTICE` and `THIRD_PARTY_NOTICES.md` in the
 source/package. Third-party material retains its own ownership and license.
 
-This experimental `0.1.0` release is maintained at
+The project is maintained at
 https://github.com/Livnium/kafka_client. Report issues at
 https://github.com/Livnium/kafka_client/issues. See `doc/RELEASING.md` for the
 release checklist and the support limitations above before using the package.

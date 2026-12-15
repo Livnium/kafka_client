@@ -5,6 +5,10 @@ ROOT=pathlib.Path(__file__).resolve().parents[1]
 MIN_MEMORY_KIB=1024*1024
 MIN_DISK_BYTES=2*1024**3
 MAX_DART_RSS_KIB=768*1024
+# Both actions can reset the scoped TLS connection. Only close has shown EPIPE.
+SHUTDOWN_ERRNOS={'close':{32,104}, 'cancel':{104}}
+SHUTDOWN_ARMS={f'intentional-client-{action}-armed':action for action in SHUTDOWN_ERRNOS}
+SHUTDOWN_EVENTS={f'expected-client-{action}-transport-event':action for action in SHUTDOWN_ERRNOS}
 
 def explicit_command(arguments):
     if not arguments or arguments[0]!='--': raise ValueError('Supply -- followed by explicit cached Dart test snapshot command')
@@ -89,6 +93,8 @@ def check_resources(sample):
     if sample['disk_free_bytes']<MIN_DISK_BYTES: raise RuntimeError('Free disk below 2 GiB floor')
 
 def verify_events(text):
+    if not __debug__:
+        raise RuntimeError('Transaction verification requires Python assertions')
     text=re.sub(r'\x1b\[[0-?]*[ -/]*[@-~]', '', text)
     assert re.search(r'^\d+:\d+ \+12: All tests passed!$',text,re.M), 'Expected reporter 12passed/0skipped'
     assert not re.search(r'^\d+:\d+ .*~\d+',text,re.M), 'Skipped tests cannot pass'
@@ -134,24 +140,35 @@ def verify_events(text):
             active=dict(mode=row['mode'],scenario=row['scenario'],group=row['group'],topic=row['topic'],wire=[],released=False,closeArm=None,closeArmCounts=None,expectedCloseEvents=0)
         elif row['event']=='dart-operation-wire-response':
             assert active is not None
+            assert active['closeArm'] is None, 'OffsetFetch after intentional shutdown arm'
+            assert type(row['connectionId']) is int and row['connectionId']>0
             decoded=decode_wire(row)
             assert decoded[0]==active['group'] and decoded[3]==active['topic'], 'Wrong operation group/topic'
             active['wire'].append(row)
-        elif row['event']=='intentional-client-close-armed':
-            assert active is not None and active['scenario']=='close' and active['closeArm'] is None
-            assert not active['released'] and sum(88 in r['errors'] for r in active['wire'])>=2
+        elif row['event'] in SHUTDOWN_ARMS:
+            action=SHUTDOWN_ARMS[row['event']]
+            assert active is not None and active['scenario']==action and active['closeArm'] is None
+            assert not active['released'] and len(active['wire'])==2
+            assert all(r['errors']==[88] and r['offsets']==[-1] for r in active['wire'])
+            assert active['wire'][0]['correlation']!=active['wire'][1]['correlation']
+            assert type(row['connectionId']) is int and row['connectionId']==active['wire'][1]['connectionId']
             assert row['pendingResponses']==0 and row['requests']==row['responses']>=2
             active['closeArm']=row['connectionId']
             active['closeArmCounts']=(row['requests'],row['responses'])
-        elif row['event']=='expected-client-close-transport-event':
-            assert active is not None and active['scenario']=='close' and active['closeArm']==row['connectionId']
+        elif row['event'] in SHUTDOWN_EVENTS:
+            action=SHUTDOWN_EVENTS[row['event']]
+            assert active is not None and active['scenario']==action and not active['released']
+            assert type(row['connectionId']) is int and active['closeArm']==row['connectionId']
             assert active['expectedCloseEvents']==0 and row['expectedCloseEvents']==1
             assert row['leg']=='downstream' and row['callback']=='downstream-stream-onError'
-            assert row['errorType']=='SocketException' and row['errno']==32
-            assert row['second88Flushed'] is True and row['intentionalClientClose'] is True
+            assert row['errorType']=='SocketException' and type(row['errno']) is int
+            assert row['errno'] in SHUTDOWN_ERRNOS[action]
+            assert row['second88Flushed'] is True
+            assert row['intentionalClientClose'] is (action=='close')
+            assert row['intentionalCancellation'] is (action=='cancel')
             assert row['pendingResponses']==0 and row['requestAfterCloseArm'] is False
             assert row['requests']==row['responses']>=2
-            assert (row['requests'],row['responses'])==active['closeArmCounts'], 'Traffic after client-close arm'
+            assert (row['requests'],row['responses'])==active['closeArmCounts'], 'Traffic after intentional shutdown arm'
             active['expectedCloseEvents']+=1
         elif row['event']=='unexpected-relay-transport-event':
             raise AssertionError('Unexpected relay transport error cannot pass')
@@ -165,7 +182,8 @@ def verify_events(text):
             active['released']=True
         elif row['event']=='dart-transaction-case-pass':
             assert active is not None and active['released'] and (active['mode'],active['scenario'])==(row['mode'],row['scenario'])
-            if active['scenario']=='close':assert active['closeArm'] is not None, 'Close scenario requires explicit arm'
+            if active['scenario'] in SHUTDOWN_ERRNOS:
+                assert active['closeArm'] is not None, 'Shutdown scenario requires explicit arm'
             observed=active['wire']
             assert len(observed)==row['operationFetchRequests']
             errors88=[r for r in observed if 88 in r['errors']]
@@ -178,6 +196,8 @@ def verify_events(text):
                 assert len(errors88)==len(observed)
                 if active['scenario']=='attempts':assert len(observed)==3
             active=None
+        elif row['event']!='official-java-helper':
+            raise AssertionError('Unrecognized transaction evidence event')
     assert active is None, 'Unfinished case cannot pass'
     assert len(case_groups)==12, 'Expected twelve distinct group IDs'
     for r in wire:
@@ -187,7 +207,8 @@ def verify_events(text):
             assert int.from_bytes(frame[:4],'big')==len(frame)-4
             r[direction+'Sha256']=hashlib.sha256(frame).hexdigest()
     assert all(r['operation88Responses']>=2 for r in cases), 'No88 result cannot be promoted to success'
-    return dict(cases=cases,wire_receipts=wire,relay_lifecycle_events=[r for r in rows if r['event'] in ('intentional-client-close-armed','expected-client-close-transport-event')],official_helper_events=[r for r in rows if r['event']=='official-java-helper'])
+    lifecycle=[r for r in rows if r['event'] in SHUTDOWN_ARMS or r['event'] in SHUTDOWN_EVENTS]
+    return dict(cases=cases,wire_receipts=wire,relay_lifecycle_events=lifecycle,official_helper_events=[r for r in rows if r['event']=='official-java-helper'])
 
 def main():
     command=explicit_command(sys.argv[1:])

@@ -63,9 +63,12 @@ class GuardTest(unittest.TestCase):
         self.assertIn('sampling failed', guard.reason)
 
     def test_preflight_refuses_runner(self):
-        with patch.object(soak.Guard, 'check', return_value=False), patch.object(soak, 'run_operational_integration') as runner:
-            self.assertEqual(soak.main(runner=runner.main), 2)
-            runner.main.assert_not_called()
+        with tempfile.TemporaryDirectory() as root, \
+                patch.dict(soak.os.environ, KAFKA_OPERATIONAL_RUN_ROOT=root), \
+                patch.object(soak.Guard, 'check', return_value=False), \
+                patch.object(soak.run_operational_integration, 'main') as runner:
+            self.assertEqual(soak.main(runner=runner), 2)
+            runner.assert_not_called()
 
     def test_tripped_guard_overrides_success(self):
         original_init = soak.Guard.__init__

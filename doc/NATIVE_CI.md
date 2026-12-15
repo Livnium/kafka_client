@@ -1,13 +1,16 @@
 # Native CI baseline
 
 `.github/workflows/native-ci.yml` defines an ordinary native Dart regression
-baseline on Linux x64 (`ubuntu-22.04`), with exact SDKs **3.2.6** and **3.12.0**.
-It runs on pushes, pull requests and manual dispatches. The actions are pinned
+baseline on Linux x64 (`ubuntu-24.04`), with exact SDKs **3.2.6** and **3.12.0**.
+It runs on pushes, pull requests, merge queues and manual dispatches. The actions are pinned
 to commit IDs and have read-only repository permissions. No credentials are
 retained by checkout, no package is published, and no broker is started.
 
 The Dart jobs check formatting of active `lib`, `test`, `example` and `tool`
 source, run `dart analyze --fatal-infos`, and run the ordinary `dart test` suite.
+Each SDK compares public signatures and runs [API compatibility tests](API_COMPATIBILITY.md).
+The 3.12.0 job validates API links and checks a [review archive](PAYLOAD_CHECK.md).
+Real brokers run in [the separate workflow](NATIVE_QUALIFICATION.md).
 Historical `verification` receipts are not active formatter/analyzer inputs.
 A separate Python job runs fixture-runner unit regressions. It does not run
 the fixture integrations themselves.
@@ -18,7 +21,8 @@ CI copies the appropriate `.github/ci/dependencies/dart-<sdk>.lock` into the
 ignored root `pubspec.lock`, then runs `dart pub get --enforce-lockfile` and
 checks that the lockfile did not change. The minimum SDK uses `test` 1.25.2
 and analyzer 6.4.1; the 3.12.0 snapshot uses `test` 1.33.0 and analyzer 14.5.0.
-Both retain `lints` 3.0.0 and the package's existing dev-dependency constraints.
+Both retain `lints` 3.0.0. The API checker uses the existing analyzer versions
+as a direct development dependency.
 The newer snapshot cannot be used on Dart 3.2.6. There are no runtime dependency
 or package SDK-constraint changes.
 
@@ -61,6 +65,8 @@ dart pub get --enforce-lockfile
 cmp ".github/ci/dependencies/dart-$sdk.lock" pubspec.lock
 dart format --output=none --set-exit-if-changed lib test example tool
 dart analyze --fatal-infos
+dart tool/check_public_api.dart
+dart test tool/public_api_test.dart --reporter expanded
 mkdir -p .dart_tool/ci
 dart test --reporter expanded \
   --file-reporter json:.dart_tool/ci/test-results.jsonl

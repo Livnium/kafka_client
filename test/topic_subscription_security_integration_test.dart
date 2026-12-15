@@ -105,9 +105,19 @@ void main() {
             key: utf8.encode('tombstone'), value: null, timestamp: timestamp),
         KafkaRecord(key: [], value: [], timestamp: timestamp),
       ];
-      final produced = await producer.produce(topic!, records, acks: -1);
+      final before = await producer.listOffsets(topic!,
+          position: KafkaOffsetPosition.latest);
+      final produced = await producer.produce(topic, records, acks: -1);
       final offset =
           produced!.responses.single.partitionResponses.single.baseOffset;
+      expect(before.topics.single.partitions.single.offset, offset);
+      final earliest = await producer.listOffsets(topic,
+          position: KafkaOffsetPosition.earliest);
+      final latest = await producer.listOffsets(topic,
+          position: KafkaOffsetPosition.latest);
+      expect(earliest.topics.single.partitions.single.offset, 0);
+      expect(latest.topics.single.partitions.single.offset,
+          offset + records.length);
       final stream = consumer.subscribe(
         topic,
         startOffsets: {0: offset},

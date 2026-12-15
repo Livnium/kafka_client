@@ -33,6 +33,7 @@ export KAFKA_SECURE_PASSWORD="$(openssl rand -hex 24)"
 export KAFKA_SECURE_STORE_PASSWORD="$(openssl rand -hex 24)"
 export KAFKA_SECURE_TOPIC="secure-$(basename "$RUN_DIR" | tr . -)"
 export KAFKA_SECURE_ORACLE_TOPIC="$KAFKA_SECURE_TOPIC-oracle"
+export KAFKA_SECURE_CHECKPOINT_TOPIC="$KAFKA_SECURE_TOPIC-checkpoint"
 export LOG_DIR="$RUN_DIR/logs"
 export KAFKA_HEAP_OPTS='-Xms256m -Xmx512m'
 export KAFKA_OPTS="${KAFKA_OPTS:-} -Djava.io.tmpdir=$RUN_DIR"
@@ -202,7 +203,7 @@ for _ in {1..60}; do
   sleep 1
 done
 [[ "$ready" == true ]] || { echo 'Secure broker startup timed out' >&2; exit 1; }
-for topic in "$KAFKA_SECURE_TOPIC" "$KAFKA_SECURE_ORACLE_TOPIC"; do
+for topic in "$KAFKA_SECURE_TOPIC" "$KAFKA_SECURE_ORACLE_TOPIC" "$KAFKA_SECURE_CHECKPOINT_TOPIC"; do
   "$KAFKA_HOME/bin/kafka-topics.sh" --bootstrap-server "127.0.0.1:$ADMIN_PORT" --create --topic "$topic" --partitions 1 --replication-factor 1 >> "$RUN_DIR/topics.log" 2>&1
 done
 STAGE=java-security-smoke
@@ -212,7 +213,12 @@ printf 'secure-java-to-dart-नमस्ते\n' | "$KAFKA_HOME/bin/kafka-conso
 STAGE=tests
 cd "$ROOT"
 if [[ $# -gt 0 ]]; then "$@" > "$RUN_DIR/tests.log" 2>&1; else
-  "$DART" test test/security_integration_test.dart --reporter expanded > "$RUN_DIR/tests.log" 2>&1
+  # Keep the independent Java oracle for the extra CI checkpoint cases.
+  suites=(test/security_integration_test.dart)
+  if [[ "${KAFKA_SECURE_CHECKPOINT_TESTS:-0}" == 1 ]]; then
+    suites+=(test/checkpoint_security_integration_test.dart)
+  fi
+  "$DART" test "${suites[@]}" --concurrency=1 --reporter expanded > "$RUN_DIR/tests.log" 2>&1
   STAGE=java-oracle
   # Newer CLIs warn on stdout for the legacy option; old 4.x CLIs still need it.
   # Kafka's normal --help exits 1. Accept it only with a recognized usage table.

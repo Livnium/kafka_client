@@ -53,7 +53,12 @@ def certificates(run):
         openssl('req', '-x509', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-days', '2', '-subj', '/CN=DisposableFixture-'+ca, '-keyout', ca+'.key', '-out', ca+'.pem')
     for name, ca, host in [('valid','ca','localhost'), ('untrusted','untrusted-ca','localhost'), ('wronghost','ca','not-localhost.invalid'), ('expired','ca','localhost')]:
         openssl('req', '-newkey', 'ec', '-pkeyopt', 'ec_paramgen_curve:P-256', '-nodes', '-subj', '/CN='+host, '-keyout', name+'.key', '-out', name+'.csr')
-        (run / 'extensions.cnf').write_text('subjectAltName=DNS:'+host+'\nextendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n')
+        # Count connections against a single literal address. Keep a separate
+        # DNS identity, and make the wrong-host leaf wrong for both identities.
+        ip = '127.0.0.2' if name == 'wronghost' else '127.0.0.1'
+        (run / 'extensions.cnf').write_text(
+            f'subjectAltName=DNS:{host},IP:{ip}\n'
+            'extendedKeyUsage=serverAuth\nbasicConstraints=critical,CA:FALSE\n')
         if name == 'expired':
             (run / 'index').touch()
             (run / 'serial').write_text('1000\n')
@@ -61,13 +66,17 @@ def certificates(run):
             openssl('ca','-batch','-config','ca.cnf','-in',name+'.csr','-out',name+'.pem','-startdate','20000101000000Z','-enddate','20000102000000Z','-extfile','extensions.cnf')
         else:
             openssl('x509','-req','-in',name+'.csr','-CA',ca+'.pem','-CAkey',ca+'.key','-CAcreateserial','-days','1','-extfile','extensions.cnf','-out',name+'.pem')
-    openssl('verify','-CAfile','ca.pem','-verify_hostname','localhost','valid.pem')
-    openssl('verify','-CAfile','untrusted-ca.pem','-verify_hostname','localhost','untrusted.pem')
-    openssl('verify','-CAfile','ca.pem','-verify_hostname','localhost','untrusted.pem',expected='error 20 ')
-    openssl('verify','-CAfile','ca.pem','-verify_hostname','not-localhost.invalid','wronghost.pem')
-    openssl('verify','-CAfile','ca.pem','-verify_hostname','localhost','wronghost.pem',expected='error 62 ')
-    openssl('verify','-CAfile','ca.pem','-verify_hostname','localhost','expired.pem',expected='error 10 ')
-    openssl('verify','-no_check_time','-CAfile','ca.pem','-verify_hostname','localhost','expired.pem')
+    for flag, target, other, mismatch in (
+        ('-verify_hostname', 'localhost', 'not-localhost.invalid', 'error 62 '),
+        ('-verify_ip', '127.0.0.1', '127.0.0.2', 'error 64 '),
+    ):
+        openssl('verify', '-CAfile', 'ca.pem', flag, target, 'valid.pem')
+        openssl('verify', '-CAfile', 'untrusted-ca.pem', flag, target, 'untrusted.pem')
+        openssl('verify', '-CAfile', 'ca.pem', flag, target, 'untrusted.pem', expected='error 20 ')
+        openssl('verify', '-CAfile', 'ca.pem', flag, other, 'wronghost.pem')
+        openssl('verify', '-CAfile', 'ca.pem', flag, target, 'wronghost.pem', expected=mismatch)
+        openssl('verify', '-CAfile', 'ca.pem', flag, target, 'expired.pem', expected='error 10 ')
+        openssl('verify', '-no_check_time', '-CAfile', 'ca.pem', flag, target, 'expired.pem')
 
 class FixtureInterrupted(BaseException):
     pass

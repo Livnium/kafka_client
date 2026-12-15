@@ -66,7 +66,8 @@ class _ObservedRelay {
     void recordError(Object error, RelayLeg leg, String callback) {
       final event = lifecycle.observeError(error, leg, callback: callback);
       _receipt(event);
-      if (event['event'] != 'expected-client-close-transport-event') {
+      if (event['event'] != 'expected-client-close-transport-event' &&
+          event['event'] != 'expected-client-cancel-transport-event') {
         failures.add(error);
       }
     }
@@ -145,6 +146,7 @@ class _ObservedRelay {
                       .toList();
                   _receipt({
                     'event': 'dart-operation-wire-response',
+                    'connectionId': lifecycle.connectionId,
                     'version': request[1],
                     'correlation': id,
                     'requestHex': _hex(requestFrames[id]!),
@@ -161,7 +163,7 @@ class _ObservedRelay {
                     responses88++;
                     // A second fetch proves the policy consumed the first real88
                     // and admitted a retry. Release never depends on elapsed time.
-                    if (responses88 >= 2 && !second88.isCompleted) {
+                    if (responses88 == 2) {
                       downstream.flush().then((_) {
                         if (!second88.isCompleted) {
                           lifecycle.markSecond88Flushed();
@@ -192,14 +194,17 @@ class _ObservedRelay {
     }
   }
 
-  void armIntentionalClientClose() {
+  void armIntentionalShutdown(RelayShutdown action) {
     final lifecycle = _second88Connection;
-    if (!second88.isCompleted || lifecycle == null) {
+    if (!second88.isCompleted ||
+        lifecycle == null ||
+        responses88 != 2 ||
+        fetchRequests != 2) {
       throw StateError('No flushed second88 connection to arm');
     }
-    lifecycle.armIntentionalClientClose();
+    lifecycle.armIntentionalShutdown(action);
     _receipt({
-      'event': 'intentional-client-close-armed',
+      'event': 'intentional-client-${action.name}-armed',
       'connectionId': lifecycle.connectionId,
       'pendingResponses': lifecycle.pendingResponses,
       'requests': lifecycle.requests,
@@ -369,9 +374,11 @@ void main() {
         } else {
           await relay.second88.future.timeout(const Duration(seconds: 8));
           if (scenario == 'cancel') {
+            // Cancelling this stable read retires its dedicated TLS socket.
+            relay.armIntentionalShutdown(RelayShutdown.cancel);
             token.cancel();
           } else {
-            relay.armIntentionalClientClose();
+            relay.armIntentionalShutdown(RelayShutdown.close);
             await client.close();
           }
           final error = await outcome;
@@ -380,9 +387,14 @@ void main() {
               scenario == 'cancel'
                   ? isA<KafkaCancelledException>()
                   : isA<StateError>());
-          final count = relay.fetchRequests;
+          // Check scoped cleanup before a later client.close() could mask it.
+          expect(client.pendingRequestCount, 0);
+          expect(client.admittedRequestCount, 0);
+          expect(client.connectionCount, 0);
+          expect(client.queuedRequestBytes, 0);
+          expect(client.bufferedResponseBytes, 0);
           await Future<void>.delayed(const Duration(milliseconds: 1100));
-          expect(relay.fetchRequests, count,
+          expect(relay.fetchRequests, 2,
               reason: 'No late reads after cancellation/close');
           await resolveTransaction();
         }

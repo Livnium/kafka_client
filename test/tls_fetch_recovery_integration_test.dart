@@ -55,7 +55,9 @@ class _Peer {
     }, onError: (Object e) => errors.add(e));
   }
 
-  Broker get broker => Broker('localhost', server.port);
+  // One logical connect can race duplicate localhost resolutions. Count TCP
+  // accepts only against the single literal address bound by this fixture.
+  Broker get broker => Broker(server.address.address, server.port);
 
   static Future<_Peer> bind(String dir, String cert, String name, String mode,
       List<String> order) async {
@@ -194,7 +196,7 @@ class _Peer {
             b
               ..addInt32(1)
               ..addInt32(7)
-              ..addString('localhost')
+              ..addString(leader.broker.host)
               ..addInt32(leader.server.port)
               ..addInt32(1)
               ..addInt16(0)
@@ -465,9 +467,12 @@ void main() {
       final bad = await peer('untrusted', 'bad');
       final transport = await peer('valid', 'transport', 'dropVersions');
       final c = client([bad, transport], recovery: policy());
+      expect(c.brokers.map((b) => b.host), everyElement('127.0.0.1'));
       recoveryFailure(await _error(c.fetch('topic')),
           'Kafka bootstrap TLS discovery failed');
+      expect(c.bootstrapTlsFallbackCount, 1);
       expect(bad.accepts, 1);
+      expect(bad.keys, isEmpty);
       expect(transport.accepts, 1);
       expect(transport.keys, [17, 36, 18]);
     });

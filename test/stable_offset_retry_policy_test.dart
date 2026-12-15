@@ -376,22 +376,37 @@ void main() {
       final server = await ServerSocket.bind(InternetAddress.loopbackIPv4, 0);
       final sockets = <Socket>[];
       final hello = Completer<void>();
+      final disconnected = Completer<void>();
+      addTearDown(() async {
+        await server.close();
+        for (final socket in sockets) {
+          socket.destroy();
+        }
+      });
       server.listen((socket) {
         sockets.add(socket);
-        socket.listen((bytes) {
-          if (!hello.isCompleted) hello.complete();
-        }, onError: (Object _) {});
+        socket.listen(
+            (bytes) {
+              if (!hello.isCompleted) hello.complete();
+            },
+            onError: (Object _) {},
+            onDone: () {
+              if (!disconnected.isCompleted) disconnected.complete();
+            });
       });
       client = KafkaClient(
           brokers: [Broker('127.0.0.1', server.port)],
           tls: KafkaTlsConfig(),
           connectionTimeout: const Duration(seconds: 5));
       final token = KafkaCancellationToken();
+      // The operation budget includes VM startup work for the first TLS
+      // context. Leave time for ClientHello even on a busy worker, while
+      // requiring interruption well before the 5-second connection timeout.
       final pending = read(
           token: token,
           timeout: stop == 'deadline'
-              ? const Duration(milliseconds: 100)
-              : const Duration(seconds: 2));
+              ? const Duration(seconds: 1)
+              : const Duration(seconds: 3));
       final expectation = expectLater(
           pending,
           throwsA(stop == 'deadline'
@@ -399,15 +414,16 @@ void main() {
               : stop == 'cancel'
                   ? isA<KafkaCancelledException>()
                   : isA<StateError>()));
-      await hello.future;
+      await Future.any([hello.future, expectation])
+          .timeout(const Duration(seconds: 2));
+      expect(hello.isCompleted, isTrue,
+          reason:
+              'The peer must see the stalled handshake before interruption');
       if (stop == 'cancel') token.cancel();
       if (stop == 'close') await client.close();
-      await expectation;
+      await expectation.timeout(const Duration(seconds: 2));
+      await disconnected.future.timeout(const Duration(seconds: 1));
       expect(client.connectionCount, 0);
-      for (final socket in sockets) {
-        socket.destroy();
-      }
-      await server.close();
     });
   }
   test(

@@ -17,20 +17,21 @@ This checklist is preparation, **not permission to publish**.
 4. Published 0.1.1 changed the README title, with no client code changes from
    0.1.0. Later source adds native request-snapshot/response-validation hardening
    and version-selectable fixture work, with separate source-specific
-   qualification results. The approved next version is experimental 0.1.2;
-   its version metadata is not evidence that pub.dev contains these changes.
+   qualification results. The checkout now proposes a scoped 1.0.0-rc.1.
+   See [the candidate contract](NATIVE_V1_SCOPE.md) and keep each result tied
+   to its exact inputs. Package metadata alone cannot establish publication.
 
-## Decisions still required for the next release
+## Before promoting the candidate
 
-- The selected next version is 0.1.2 and remains experimental. Publication is
-  pending a successful final package dry-run and the authorized publishing flow.
-  The original imported `1.0.0` value was never proof of a published or stable release.
-- Select supported OS/architecture/runtime and exact broker coverage. Static
-  native/Flutter tags and broad SDK constraints are not executed target tests.
-  See [RUNTIME_COMPATIBILITY.md](RUNTIME_COMPATIBILITY.md) and
-  [NATIVE_V1_SCOPE.md](NATIVE_V1_SCOPE.md).
-- Decide the supported public API and default/recovery/cancellation promise.
-  Do not infer feature expansion from a stable version number. Web remains deferred.
+- Confirm Linux x64, the two selected SDKs and Kafka 4.0.2. The API snapshot
+  records the core declarations. Group membership, raw protocol access and
+  optional recovery policies retain their experimental scope.
+- Run [native CI](NATIVE_CI.md) and the complete
+  [Kafka qualification workflow](NATIVE_QUALIFICATION.md) on the selected
+  revision. Record any excluded targets and preserve the failed attempts too.
+- Run the [offline package review](PAYLOAD_CHECK.md) before the final pub dry
+  run. The local preflight enumerates the selected paths and checks an archive.
+  It does not submit a package or run pub's full validators.
 
 ## Checks against the final candidate
 

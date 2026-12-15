@@ -31,7 +31,7 @@ class _Peer {
       tasks.add(_serve(socket));
     }, onError: (Object e) => errors.add(e));
   }
-  Broker get broker => Broker('localhost', server.port);
+  Broker get broker => Broker(server.address.address, server.port);
   static Future<_Peer> bind(String dir, String cert, String name, String mode,
       List<String> order) async {
     SecurityContext? context;
@@ -139,7 +139,7 @@ class _Peer {
             b
               ..addInt32(1)
               ..addInt32(7)
-              ..addString('localhost')
+              ..addString((leader ?? this).broker.host)
               ..addInt32((leader ?? this).server.port)
               ..addInt32(1)
               ..addInt16(0)
@@ -227,9 +227,15 @@ void main() {
     }
 
     KafkaClient client(List<_Peer> endpoints,
-        {bool sasl = true, bool enabled = true, bool resource = false}) {
+        {bool sasl = true,
+        bool enabled = true,
+        bool resource = false,
+        bool useHostname = false}) {
       final c = KafkaClient(
-          brokers: endpoints.map((p) => p.broker).toList(),
+          brokers: [
+            for (final p in endpoints)
+              useHostname ? Broker('localhost', p.server.port) : p.broker
+          ],
           tls: KafkaTlsConfig(
               trustedCertificates: File('$dir/ca.pem').readAsBytesSync(),
               withTrustedRoots: false),
@@ -262,6 +268,19 @@ void main() {
         expect(good.keys, [17, 36, 18, 3]);
         expect(good.tlsConnections, 1);
         expect(c.bootstrapTlsFallbackCount, 1);
+        // Exercise DNS identity independently of the exact TCP count above.
+        // A single localhost lookup can return several candidate addresses.
+        if (badCert == 'wronghost') {
+          final wrong = await peer('wronghost', 'wrongDns');
+          final valid = await peer('valid', 'validDns');
+          final dns = client([wrong, valid], useHostname: true);
+          final response = await dns.metadata({'topic'});
+          expect(response.topics.single.name, 'topic');
+          expect(dns.bootstrapTlsFallbackCount, 1);
+          expect(wrong.keys, isEmpty);
+          expect(valid.keys, [17, 36, 18, 3]);
+          expect(valid.tlsConnections, 1);
+        }
       });
       test('$badCert default-off never reaches next valid peer', () async {
         final bad = await peer(badCert, 'bad');

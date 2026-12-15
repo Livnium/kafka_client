@@ -1,11 +1,10 @@
 # Operational readiness and remaining v1 gates
 
-This is an experimental native Dart client, not a production certification.
-A version number alone does not change that status. Publication is a separate,
-author-approved action; see [RELEASING.md](RELEASING.md).
-The published experimental release is 0.1.1; current source hardening is not a
-new published release. See [NATIVE_V1_SCOPE.md](NATIVE_V1_SCOPE.md) for the proposed
-native-only boundary, concrete release gates and explicitly deferred features.
+The current source is the **1.0.0-rc.1 native candidate**. See
+[the candidate contract](NATIVE_V1_SCOPE.md) for support decisions and
+[the real-broker workflow](NATIVE_QUALIFICATION.md) for the release checks.
+This page preserves earlier source-specific operational results and limitations.
+Publication is a separate, author-approved action under [RELEASING.md](RELEASING.md).
 
 ## Contract being hardened
 
@@ -130,7 +129,7 @@ empty during recovery. These results do not establish a default-budget,
 single-call or zero-downtime guarantee. Produce is called only once per marker;
 a write failure is not converted into a silent retry.
 
-## Still needed before claiming a broadly dependable v1
+## Historical limits and conditions for broader deployment
 
 - Longer, repeated and varied sustained observations. The `a9c5d12` paced
   subscription run passed 30 minutes, but its separate four-worker operational
@@ -157,8 +156,7 @@ a write failure is not converted into a silent retry.
   fallback and application-coordinated recovery after metadata convergence.
   Immediate Fetch can still reach a stale leader and fail TLS terminally. These
   are separate result categories, not a closed transparent-failover gate; see
-  [TLS_BOOTSTRAP_FALLBACK.md](TLS_BOOTSTRAP_FALLBACK.md). Adoption of this explicit
-  security/availability policy remains a maintainer decision. The additional
+  [TLS_BOOTSTRAP_FALLBACK.md](TLS_BOOTSTRAP_FALLBACK.md). The candidate keeps fallback opt-in. The additional
   default-disabled Fetch policy in [TLS_FETCH_RECOVERY.md](TLS_FETCH_RECOVERY.md)
   is a separate candidate, with operation-local rejection and bounded refresh;
   its explicit configuration is not a default-policy or hard-deadline claim.
@@ -178,30 +176,17 @@ a write failure is not converted into a silent retry.
   added broker versions have not inherited the full fault/endurance results.
   Same-host processes are not independent
   failure domains. Broker process crashes do not simulate host power loss.
-- A clear decision on whether high-level cancellation/overall deadlines belong
-  in v1; current low-level semantics are documented and tested. Subscription
-  cancellation stops new Fetch admission and awaits the current Fetch under its
-  existing phase deadlines; it does not add immediate scoped transport abort.
-- Subscription product decisions if those features enter the selected v1 scope:
-  automatic boundary/reset behavior, automatically discovered partitions and
-  broader coordinated group recovery. Explicit earliest/latest lookup and the
-  opt-in managed missing-position policy now exist, without changing numeric
-  subscription starts or resetting out-of-range Fetch. Broker-stored offsets are explicit
-  manual APIs; durable processing and single-writer coordination are still the
-  application's responsibility. The stream restores/commits nothing implicitly.
-- An explicit OS/architecture/runtime support policy. Local Linux x64 source
-  and native smoke evidence does not establish other target support. Additional
-  headless Flutter test-engine evidence covers nine cases, not packaged apps or
-  real OS lifecycle behavior. See [RUNTIME_COMPATIBILITY.md](RUNTIME_COMPATIBILITY.md).
-- An automated release gate that reruns these fixtures in the maintainer's actual
-  CI environment. The [ordinary native CI baseline](NATIVE_CI.md) does not start
-  real brokers; adding its files does not establish required-check enforcement
-  or remote workflow success.
-- Recheck the selected Apache 2.0 license, Livnium attribution and separate
-  third-party notices in the next final payload. The package name, repository and
-  experimental 0.1.1 publication are already established. The next version,
-  support promise, external validation and publication need their own decisions
-  and authorization; historical publication does not authorize a new release.
+- The candidate keeps the existing request deadlines. High-level Produce and
+  Fetch have no operation-wide cancellation. Subscription cancellation awaits
+  any in-progress Fetch. Manual checkpoints require application-level writer
+  coordination and processing discipline. Additional automatic resets,
+  partition discovery and broader group recovery remain deferred.
+- The Linux x64 target excludes packaged Flutter apps and other OS lifecycle
+  claims. See [runtime compatibility](RUNTIME_COMPATIBILITY.md).
+- The [native CI baseline](NATIVE_CI.md) and [Kafka workflow](NATIVE_QUALIFICATION.md)
+  define local and hosted jobs. Confirm remote execution and required-check
+  enforcement for the frozen source. Review the Apache license and third-party
+  notices in its final archive.
 
 ## Running operational evidence
 

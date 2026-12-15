@@ -1,3 +1,20 @@
+## 1.0.0-rc.1
+
+- Define a native client release candidate for Linux x64, Dart 3.2.6 and
+  3.12.0, and Kafka 4.0.2. Keep the core runtime dependency-free. Classic
+  consumer groups and raw protocol access remain experimental.
+- Record the high-level API signatures and defaults. CI checks changes on
+  both SDKs using the analyzer as a development dependency.
+- Add a secure example that loads a saved position, processes one record,
+  commits its next offset and resumes with a fresh client. The broker tests
+  cover processing failure, binary values and tombstones.
+- Add real Kafka and Java interoperability checks, replicated failover,
+  TLS recovery, offset visibility and endurance jobs. Add an offline package
+  inventory check and verify the contents of the review archive.
+- Preserve strict TLS defaults and explicit retry limits. Produce and offset
+  commits still make a single write attempt. No change to wire versions,
+  application checkpoint ownership or cancellation behavior.
+
 ## 0.1.2 (experimental)
 
 - Preserve experimental native-only status, existing security/retry defaults and

@@ -2,29 +2,38 @@ import 'dart:io';
 
 enum RelayLeg { downstream, upstream }
 
-/// Test-only accounting. It never changes production client behavior or socket
-/// routing. Expected EPIPE classification is restricted to one explicitly armed
-/// quiescent client-facing connection, after the second real88 flush gate.
+/// Both actions stop the stable read's dedicated TLS socket and may cause
+/// ECONNRESET. EPIPE has only been observed during explicit client close.
+enum RelayShutdown {
+  close({32, 104}),
+  cancel({104});
+
+  final Set<int> expectedErrnos;
+  const RelayShutdown(this.expectedErrnos);
+}
+
+/// Only the quiescent connection that flushed the second real 88 may be armed.
 class TransactionRelayLifecycle {
   final int connectionId;
   final Set<int> _pending = {};
   int requests = 0, responses = 0;
-  bool second88Flushed = false;
-  bool intentionalClientClose = false;
+  int? _requestsAtFlush;
+  RelayShutdown? _shutdown;
   bool requestAfterCloseArm = false;
   int expectedCloseEvents = 0;
 
   TransactionRelayLifecycle(this.connectionId);
   int get pendingResponses => _pending.length;
+  bool get second88Flushed => _requestsAtFlush != null;
 
   void requestReceived(int correlation) {
-    if (intentionalClientClose) requestAfterCloseArm = true;
+    if (_shutdown != null) requestAfterCloseArm = true;
     if (!_pending.add(correlation)) {
       throw StateError('Duplicate pending relay correlation');
     }
     requests++;
-    if (intentionalClientClose) {
-      throw StateError('New request after intentional client-close arm');
+    if (_shutdown != null) {
+      throw StateError('New request after intentional shutdown arm');
     }
   }
 
@@ -36,20 +45,20 @@ class TransactionRelayLifecycle {
   }
 
   void markSecond88Flushed() {
-    if (pendingResponses != 0) {
-      throw StateError('Second88 gate has pending relay responses');
+    if (second88Flushed || pendingResponses != 0 || responses < 2) {
+      throw StateError('Invalid second88 relay flush gate');
     }
-    second88Flushed = true;
+    _requestsAtFlush = requests;
   }
 
-  void armIntentionalClientClose() {
-    if (!second88Flushed ||
+  void armIntentionalShutdown(RelayShutdown action) {
+    if (_requestsAtFlush != requests ||
         pendingResponses != 0 ||
         requestAfterCloseArm ||
-        intentionalClientClose) {
-      throw StateError('Cannot arm non-quiescent or ungated client close');
+        _shutdown != null) {
+      throw StateError('Cannot arm non-quiescent or ungated shutdown');
     }
-    intentionalClientClose = true;
+    _shutdown = action;
   }
 
   Map<String, Object?> observeError(
@@ -58,18 +67,20 @@ class TransactionRelayLifecycle {
     required String callback,
   }) {
     final code = error is SocketException ? error.osError?.errorCode : null;
-    final expected = leg == RelayLeg.downstream &&
+    final action = _shutdown;
+    final expected = action != null &&
+        leg == RelayLeg.downstream &&
+        callback == 'downstream-stream-onError' &&
         error is SocketException &&
-        code == 32 &&
-        second88Flushed &&
-        intentionalClientClose &&
+        action.expectedErrnos.contains(code) &&
+        _requestsAtFlush == requests &&
         pendingResponses == 0 &&
         !requestAfterCloseArm &&
         expectedCloseEvents == 0;
     if (expected) expectedCloseEvents++;
     return {
       'event': expected
-          ? 'expected-client-close-transport-event'
+          ? 'expected-client-${action.name}-transport-event'
           : 'unexpected-relay-transport-event',
       'connectionId': connectionId,
       'leg': leg.name,
@@ -77,7 +88,8 @@ class TransactionRelayLifecycle {
       'errorType': error.runtimeType.toString(),
       'errno': code,
       'second88Flushed': second88Flushed,
-      'intentionalClientClose': intentionalClientClose,
+      'intentionalClientClose': action == RelayShutdown.close,
+      'intentionalCancellation': action == RelayShutdown.cancel,
       'pendingResponses': pendingResponses,
       'requestAfterCloseArm': requestAfterCloseArm,
       'requests': requests,

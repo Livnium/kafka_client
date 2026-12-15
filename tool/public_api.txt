@@ -1,0 +1,214 @@
+class Broker
+  Broker(this.host, this.port)
+  final String host;
+  final int port;
+class BrokerMetadata
+  BrokerMetadata({required this.nodeId, required this.host, required this.port})
+  Map<String, dynamic> toJson()
+  String toString()
+  final String host;
+  final int nodeId;
+  final int port;
+class FetchPartitionResponse
+  FetchPartitionResponse(this.partition, this.errorCode, this.highWatermark, this.lastStableOffset, this.records, {this.lastBatchOffset})
+  Map<String, dynamic> toJson()
+  final List<KafkaRecord> records;
+  final int errorCode;
+  final int highWatermark;
+  final int lastStableOffset;
+  final int partition;
+  final int? lastBatchOffset;
+class FetchResponse extends KafkaResponse
+  FetchResponse(super.correlationId, this.throttleTimeMs, this.topics)
+  Map<String, dynamic> toJson()
+  factory FetchResponse.fromBytes(List<int> bytes)
+  final List<FetchTopicResponse> topics;
+  final int throttleTimeMs;
+class FetchTopicResponse
+  FetchTopicResponse(this.name, this.partitions)
+  Map<String, dynamic> toJson()
+  final List<FetchPartitionResponse> partitions;
+  final String name;
+class KafkaAuthenticationException implements Exception
+  String toString()
+  const KafkaAuthenticationException({this.errorCode})
+  final int? errorCode;
+class KafkaBrokerException implements Exception
+  KafkaBrokerException(this.errorCode, this.operation)
+  String toString()
+  final String operation;
+  final int errorCode;
+class KafkaCancellationToken
+  KafkaCancellationToken()
+  bool get isCancelled
+  void Function() onCancel(void Function() callback)
+  void cancel()
+class KafkaCancelledException implements Exception
+  KafkaCancelledException()
+  String toString()
+class KafkaClient
+  Future<Broker> findGroupCoordinator(String groupId)
+  Future<FetchResponse> fetch(String topic, {int partition = 0, int offset = 0, int maxWaitMs = 100, int maxBytes = 1048576})
+  Future<ListOffsetsResponse> listOffsets(String topic, {int partition = 0, required KafkaOffsetPosition position})
+  Future<Map<int, KafkaCommittedOffset?>> committedOffsets(String groupId, String topic, {required Set<int> partitions, bool requireStable = false, KafkaStableOffsetRetry? stableOffsetRetry, KafkaCancellationToken? cancellationToken})
+  Future<MetadataResponse> metadata([Set<String>? topics])
+  Future<ProduceResponse?> produce(String topic, List<KafkaRecord> records, {int partition = 0, int acks = 1, int timeoutMs = 5000})
+  Future<dynamic> send(KafkaRequest request, {Broker? broker, KafkaCancellationToken? cancellationToken})
+  Future<void> close()
+  Future<void> commitOffsets(String groupId, String topic, {required Map<int, int> nextOffsets, String? metadata})
+  KafkaClient({required List<Broker> brokers, this.requestTimeout = const Duration(seconds: 10), this.connectionTimeout = const Duration(seconds: 5), this.maxFrameBytes = 16 * 1024 * 1024, this.tls, this.allowTlsBootstrapFallback = false, this.tlsFetchRecovery, this.sasl, this.maxInFlightRequests = 100, this.maxConnections = 8, this.maxPendingRequestBytes = 32 * 1024 * 1024, this.maxBufferedResponseBytes = 32 * 1024 * 1024, this.maxReadRetries = 2, this.retryBaseDelay = const Duration(milliseconds: 50)})
+  Stream<KafkaTopicRecord> subscribe(String topic, {required Map<int, int> startOffsets, Duration pollInterval = const Duration(milliseconds: 100), Duration retryDelay = const Duration(milliseconds: 500), int maxWaitMs = 100, int maxBytes = 1048576})
+  final Duration connectionTimeout;
+  final Duration requestTimeout;
+  final Duration retryBaseDelay;
+  final KafkaSaslPlain? sasl;
+  final KafkaTlsConfig? tls;
+  final KafkaTlsFetchRecovery? tlsFetchRecovery;
+  final List<Broker> brokers;
+  final bool allowTlsBootstrapFallback;
+  final int maxBufferedResponseBytes;
+  final int maxConnections;
+  final int maxFrameBytes;
+  final int maxInFlightRequests;
+  final int maxPendingRequestBytes;
+  final int maxReadRetries;
+  int get activeSubscriptionCount
+  int get admittedRequestCount
+  int get bootstrapTlsFallbackCount
+  int get bufferedResponseBytes
+  int get connectionCount
+  int get pendingRequestCount
+  int get queuedRequestBytes
+class KafkaCommittedOffset
+  const KafkaCommittedOffset({required this.nextOffset, required this.leaderEpoch, this.metadata})
+  final String? metadata;
+  final int leaderEpoch;
+  final int nextOffset;
+class KafkaConnectionException implements Exception
+  KafkaConnectionException()
+  String toString()
+class KafkaOffsetCommitException implements Exception
+  KafkaOffsetCommitException(Map<int, int> partitionErrors)
+  Set<int> get successfulPartitions
+  String toString()
+  final Map<int, int> partitionErrors;
+enum KafkaOffsetPosition
+  earliest, latest
+class KafkaRecord
+  KafkaRecord({List<int>? key, List<int>? value, int? timestamp, this.offset = 0, List<KafkaRecordHeader> headers = const []})
+  final List<KafkaRecordHeader> headers;
+  final List<int>? key;
+  final List<int>? value;
+  final int offset;
+  final int timestamp;
+class KafkaRecordHeader
+  KafkaRecordHeader(this.key, List<int>? value)
+  final List<int>? value;
+  final String key;
+class KafkaResourceLimitException implements Exception
+  KafkaResourceLimitException(this.resource)
+  String toString()
+  final String resource;
+inherited abstract class KafkaResponse
+  KafkaResponse(this.correlationId)
+  Map<String, dynamic> toJson()
+  int correlationId;
+class KafkaSaslPlain
+  String toString()
+  Uint8List get authBytes
+  factory KafkaSaslPlain({required String username, required String password})
+  static const int maxCredentialBytes = 16 * 1024;
+final class KafkaStableOffsetRetry
+  KafkaStableOffsetRetry({this.maxAttempts = 10, this.timeout = const Duration(seconds: 5), this.retryDelay = const Duration(milliseconds: 150)})
+  final Duration retryDelay;
+  final Duration timeout;
+  final int maxAttempts;
+class KafkaTlsClientIdentity
+  String toString()
+  factory KafkaTlsClientIdentity.pem({required List<int> certificateChain, required List<int> privateKey, String? privateKeyPassword})
+  factory KafkaTlsClientIdentity.pkcs12({required List<int> bytes, String? password})
+  static const int maxMaterialBytes = 4 * 1024 * 1024;
+  static const int maxPasswordBytes = 16 * 1024;
+class KafkaTlsConfig
+  KafkaTlsConfig({List<int>? trustedCertificates, this.withTrustedRoots = true, KafkaTlsClientIdentity? clientIdentity})
+  SecurityContext createSecurityContext()
+  String toString()
+  final bool withTrustedRoots;
+final class KafkaTlsFetchRecovery
+  KafkaTlsFetchRecovery({this.maxAttempts = 10, this.window = const Duration(seconds: 5), this.retryDelay = const Duration(milliseconds: 150)})
+  final Duration retryDelay;
+  final Duration window;
+  final int maxAttempts;
+class KafkaTopicRecord
+  const KafkaTopicRecord(this.topic, this.partition, this.record)
+  final KafkaRecord record;
+  final String topic;
+  final int partition;
+  int get offset
+class ListOffsetsPartitionResponse
+  Map<String, dynamic> toJson()
+  const ListOffsetsPartitionResponse(this.partition, this.errorCode, this.timestamp, this.offset)
+  final int errorCode;
+  final int offset;
+  final int partition;
+  final int timestamp;
+class ListOffsetsResponse extends KafkaResponse
+  ListOffsetsResponse(super.correlationId, this.throttleTimeMs, List<ListOffsetsTopicResponse> topics)
+  Map<String, dynamic> toJson()
+  factory ListOffsetsResponse.fromBytes(List<int> bytes)
+  final List<ListOffsetsTopicResponse> topics;
+  final int throttleTimeMs;
+  int get correlationId
+  set correlationId(int value)
+class ListOffsetsTopicResponse
+  ListOffsetsTopicResponse(this.name, List<ListOffsetsPartitionResponse> partitions)
+  Map<String, dynamic> toJson()
+  final List<ListOffsetsPartitionResponse> partitions;
+  final String name;
+class MetadataResponse extends KafkaResponse
+  Map<String, dynamic> toJson()
+  MetadataResponse(super.correlationId, this.brokers, this.topics)
+  String toString()
+  factory MetadataResponse.fromBytes(List<int> data)
+  final List<BrokerMetadata> brokers;
+  final List<TopicMetadata> topics;
+class PartitionMetadata
+  Map<String, dynamic> toJson()
+  PartitionMetadata({required this.errorCode, required this.partitionIndex, required this.leaderId, required this.replicaNodes, required this.isrNodes})
+  String toString()
+  final List<int> isrNodes;
+  final List<int> replicaNodes;
+  final int errorCode;
+  final int leaderId;
+  final int partitionIndex;
+class PartitionResponse
+  Map<String, dynamic> toJson()
+  PartitionResponse({required this.index, required this.errorCode, required this.baseOffset, this.logAppendTimeMs = -1})
+  String toString()
+  final int baseOffset;
+  final int errorCode;
+  final int index;
+  final int logAppendTimeMs;
+class ProduceResponse extends KafkaResponse
+  Map<String, dynamic> toJson()
+  ProduceResponse(super.correlationId, this.responses, [this.throttleTimeMs = 0])
+  String toString()
+  factory ProduceResponse.fromBytes(List<int> data)
+  final List<TopicResponse> responses;
+  final int throttleTimeMs;
+class Record extends KafkaRecord
+  Record({super.key, required super.value, super.timestamp, super.headers})
+  factory Record.fromString(String value)
+class TopicMetadata
+  Map<String, dynamic> toJson()
+  String toString()
+  TopicMetadata({required this.errorCode, required this.name, required this.partitions})
+  final List<PartitionMetadata> partitions;
+  final String name;
+  final int errorCode;
+class TopicResponse
+  Map<String, dynamic> toJson()
+  String toString()
+  TopicResponse({required this.name, required this.partitionResponses})
+  final List<PartitionResponse> partitionResponses;
+  final String name;

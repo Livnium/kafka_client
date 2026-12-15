@@ -113,7 +113,7 @@ class _Peer {
         context, certificate, mode);
   }
 
-  Broker get broker => Broker('localhost', server.port);
+  Broker get broker => Broker(server.address.address, server.port);
 
   Future<void> _serve(Socket socket) async {
     final raw = socket;
@@ -206,7 +206,7 @@ class _Peer {
                 ..addInt16(0)
                 ..addString(null)
                 ..addInt32(1)
-                ..addString('localhost')
+                ..addString((coordinator ?? this).broker.host)
                 ..addInt32((coordinator ?? this).server.port);
             case 11:
               expect(version, 4);
@@ -345,7 +345,7 @@ class _Peer {
               b
                 ..addInt32(1)
                 ..addInt32(1)
-                ..addString('localhost')
+                ..addString(leader.broker.host)
                 ..addInt32(leader.server.port)
                 ..addInt32(1)
                 ..addInt16(0)

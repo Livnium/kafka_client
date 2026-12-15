@@ -45,7 +45,7 @@ class _Peer {
       tasks.add(_serve(socket));
     }, onError: (Object e) => errors.add(e));
   }
-  Broker get broker => Broker('localhost', server.port);
+  Broker get broker => Broker(server.address.address, server.port);
   static Future<_Peer> bind(String dir, String cert, String name, String mode,
       List<String> order) async {
     SecurityContext? context;
@@ -145,7 +145,7 @@ class _Peer {
               ..addInt16(0)
               ..addString(null)
               ..addInt32(7)
-              ..addString('localhost')
+              ..addString((coordinator ?? this).broker.host)
               ..addInt32((coordinator ?? this).server.port);
           } else if (key == 9) {
             expect(version, 5);

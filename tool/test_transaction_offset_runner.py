@@ -12,7 +12,7 @@ def compact(s):
 def receipt(correlation,error=88,offset=-1,group='g'):
     request=struct.pack('>hhi',9,7,correlation)+struct.pack('>h',1)+b'c\0'+compact(group)+b'\2'+compact('t')+b'\2'+struct.pack('>i',0)+b'\0\1\0'
     response=struct.pack('>i',correlation)+b'\0'+struct.pack('>i',0)+b'\2'+compact('t')+b'\2'+struct.pack('>iqi',0,offset,-1)+b'\1'+struct.pack('>h',error)+b'\0\0'+struct.pack('>h',0)+b'\0'
-    return dict(event='dart-operation-wire-response',version=7,requireStable=True,correlation=correlation,errors=[error],offsets=[offset],requestHex=(struct.pack('>i',len(request))+request).hex(),responseHex=(struct.pack('>i',len(response))+response).hex())
+    return dict(event='dart-operation-wire-response',connectionId=1,version=7,requireStable=True,correlation=correlation,errors=[error],offsets=[offset],requestHex=(struct.pack('>i',len(request))+request).hex(),responseHex=(struct.pack('>i',len(response))+response).hex())
 
 def valid_rows():
     rows=[]
@@ -25,7 +25,8 @@ def valid_rows():
             rows.extend([dict(event='official-java-helper',receipt=dict(event='awaiting-resolution-command',group=group)),dict(event='dart-transaction-case-start',mode=mode,scenario=scenario,group=group,topic='t'),receipt(1,group=group),receipt(2,group=group)])
             count=3 if scenario=='attempts' else 2
             if count==3:rows.append(receipt(3,group=group))
-            if scenario=='close':rows.append(dict(event='intentional-client-close-armed',connectionId=1,pendingResponses=0,requests=6,responses=6))
+            if scenario in ('close','cancel'):
+                rows.append(dict(event=f'intentional-client-{scenario}-armed',connectionId=1,pendingResponses=0,requests=6,responses=6))
             rows.append(dict(event='transaction-resolution-command',group=group,operation88Responses=count,resolution='commit' if scenario=='commit' else 'abort'))
             rows.append(dict(event='official-java-helper',receipt=dict(event='transaction-commit-acknowledged' if scenario=='commit' else 'transaction-abort-acknowledged',group=group)))
             if scenario in ('commit','abort'):rows.append(receipt(3,0,20 if scenario=='commit' else 10,group))
@@ -89,18 +90,73 @@ class TransactionRunnerTest(unittest.TestCase):
             rows=valid_rows();commands=[r for r in rows if r['event']=='transaction-resolution-command']
             commands[0 if scenario=='commit' else 1]['resolution']='abort' if scenario=='commit' else 'commit'
             with self.assertRaisesRegex(AssertionError,'Wrong resolution'):runner.verify_events(text(rows))
-    def close_event_rows(self):
+    def close_event_rows(self, action='close', mode='SSL'):
         rows=valid_rows()
-        start=next(i for i,r in enumerate(rows) if r['event']=='dart-transaction-case-start' and r['mode']=='SSL' and r['scenario']=='close')
-        event=dict(event='expected-client-close-transport-event',connectionId=1,leg='downstream',callback='downstream-stream-onError',errorType='SocketException',errno=32,second88Flushed=True,intentionalClientClose=True,pendingResponses=0,requestAfterCloseArm=False,requests=6,responses=6,expectedCloseEvents=1)
+        start=next(i for i,r in enumerate(rows) if r['event']=='dart-transaction-case-start' and r['mode']==mode and r['scenario']==action)
+        event=dict(event=f'expected-client-{action}-transport-event',connectionId=1,
+                   leg='downstream',callback='downstream-stream-onError',errorType='SocketException',
+                   errno=32 if action=='close' else 104,second88Flushed=True,
+                   intentionalClientClose=action=='close',intentionalCancellation=action=='cancel',
+                   pendingResponses=0,requestAfterCloseArm=False,requests=6,responses=6,expectedCloseEvents=1)
         rows[start+4:start+4]=[event]
         return rows,event
     def test_expected_close_event_retained(self):
         rows,_=self.close_event_rows()
         result=runner.verify_events(text(rows))
-        self.assertEqual(len(result['relay_lifecycle_events']),3)
+        self.assertEqual(len(result['relay_lifecycle_events']),5)
+    def test_sasl_close_reset_is_bound_to_one_armed_socket(self):
+        rows,event=self.close_event_rows(mode='SASL_SSL')
+        at=rows.index(event)
+        arm=rows[at-1]
+        arm.update(requests=7,responses=7)
+        event.update(errno=104,requests=7,responses=7)
+        result=runner.verify_events(text(rows))
+        self.assertIn(event,result['relay_lifecycle_events'])
+        duplicate=dict(event,errno=32)
+        with self.assertRaises(AssertionError):
+            runner.verify_events(text(rows[:at+1]+[duplicate]+rows[at+1:]))
+        for key,value in [('connectionId',2),('requests',8),('leg','upstream'),
+                          ('intentionalCancellation',True),('pendingResponses',1)]:
+            bad=dict(event,**{key:value})
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                runner.verify_events(text(rows[:at]+[bad]+rows[at+1:]))
+    def test_expected_cancel_event_retained(self):
+        rows,event=self.close_event_rows('cancel')
+        result=runner.verify_events(text(rows))
+        self.assertIn(event,result['relay_lifecycle_events'])
+    def test_unqualified_cancel_event_rejected(self):
+        for key,value in [('leg','upstream'),('errno',32),('callback','upstream-stream-onError'),
+                          ('errorType','HandshakeException'),('second88Flushed',False),
+                          ('intentionalClientClose',True),('intentionalCancellation',False),
+                          ('pendingResponses',1),('requestAfterCloseArm',True),('connectionId',2),
+                          ('expectedCloseEvents',2),('requests',7),
+                          ('event','expected-client-close-transport-event')]:
+            rows,event=self.close_event_rows('cancel')
+            event[key]=value
+            with self.subTest(key=key), self.assertRaises(AssertionError):
+                runner.verify_events(text(rows))
+    def test_cancel_arm_must_match_second88_socket(self):
+        rows,event=self.close_event_rows('cancel')
+        arm=rows[rows.index(event)-1]
+        arm['connectionId']=event['connectionId']=2
+        with self.assertRaises(AssertionError):runner.verify_events(text(rows))
+    def test_cancel_event_must_follow_arm_once_before_release(self):
+        rows,event=self.close_event_rows('cancel')
+        at=rows.index(event)
+        for changed in (rows[:at-1]+[event,rows[at-1]]+rows[at+1:],
+                        rows[:at]+[event]+rows[at:],
+                        rows[:at]+[rows[at+1],event]+rows[at+2:]):
+            with self.assertRaises(AssertionError):runner.verify_events(text(changed))
+    def test_cancel_requires_explicit_arm_even_without_reset(self):
+        rows=[r for r in valid_rows() if r['event']!='intentional-client-cancel-armed']
+        with self.assertRaisesRegex(AssertionError,'requires explicit arm'):runner.verify_events(text(rows))
+    def test_no_wire_traffic_after_cancel_arm(self):
+        rows,event=self.close_event_rows('cancel')
+        at=rows.index(event)
+        rows.insert(at,receipt(3,group='SSL-cancel'))
+        with self.assertRaisesRegex(AssertionError,'OffsetFetch after'):runner.verify_events(text(rows))
     def test_unqualified_close_event_rejected(self):
-        for key,value in [('leg','upstream'),('errno',104),('callback','upstream-stream-onError'),('errorType','HandshakeException'),('second88Flushed',False),('intentionalClientClose',False),('pendingResponses',1),('requestAfterCloseArm',True),('connectionId',2)]:
+        for key,value in [('leg','upstream'),('errno',110),('errno',104.0),('callback','upstream-stream-onError'),('errorType','HandshakeException'),('second88Flushed',False),('intentionalClientClose',False),('pendingResponses',1),('requestAfterCloseArm',True),('connectionId',2)]:
             rows,event=self.close_event_rows();event[key]=value
             with self.assertRaises(AssertionError):runner.verify_events(text(rows))
     def test_missing_close_arm_rejected(self):

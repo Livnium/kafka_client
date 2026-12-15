@@ -94,6 +94,28 @@ responses are intentionally empty; their exact send counts verify that successfu
 empty reads are returned rather than retried. These are routing/validation tests,
 not durability evidence.
 
+### Counting connections on loopback
+
+A concurrent Dart 3.12.0 run reported a failure in the mixed TLS rejection and
+transport exhaustion case. Its sanitized receipt did not identify the assertion.
+An isolated diagnostic repeat reproduced two TCP accepts at the rejected peer
+with one client attempt at that endpoint, one fallback and no Kafka requests on
+the rejected connection. On that host, IPv4 lookup for `localhost` returned
+`127.0.0.1` twice. Dart can race multiple resolved addresses for one connect.
+This explains how accept counts can vary without a second client retry.
+
+The seven synthetic TLS suites that count connections or assert connection
+order now use the bound literal IPv4 loopback address for bootstrap, leader
+and coordinator routing. The mixed case checks that literal address, one
+accept per endpoint, one fallback, no Kafka requests on the rejected peer and
+the exact API sequence on the second peer. The bootstrap suite also checks
+DNS mismatch and successful DNS validation separately with `localhost`.
+OpenSSL verifies both DNS and IP identities, including the expected rejection
+reason for each defective certificate. These changes affect only owned peers.
+Client endpoint selection and TLS verification are unchanged.
+
+### Earlier qualification observations
+
 The first 46-case execution reported every case passing but failed overall when
 RSS sampling raced child exit. That failure is retained. A controlled Python
 regression reproduced the issue before a minimal runner fix: missing RSS can be

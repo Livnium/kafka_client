@@ -3,6 +3,7 @@ name: Native Dart CI
 on:
   push:
   pull_request:
+  merge_group:
   workflow_dispatch:
 
 permissions:
@@ -19,7 +20,7 @@ concurrency:
 jobs:
   dart:
     name: Dart ${{ matrix.sdk }} / Linux x64
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 15
     strategy:
       fail-fast: false
@@ -53,6 +54,23 @@ jobs:
         run: dart format --output=none --set-exit-if-changed lib test example tool
       - name: Analyze active source
         run: dart analyze --fatal-infos
+      - name: Check public signatures and defaults
+        run: |
+          dart tool/check_public_api.dart
+          dart test tool/public_api_test.dart --reporter expanded
+      - name: Check API docs and candidate archive
+        if: matrix.sdk == '3.12.0'
+        run: |
+          dart doc --validate-links 2>&1 | tee .dart_tool/ci/dartdoc.txt
+          grep -Fx 'Found 0 warnings and 0 errors.' .dart_tool/ci/dartdoc.txt
+          version="$(awk '$1=="version:" { print $2 }' pubspec.yaml)"
+          if [[ "$GITHUB_REF_TYPE" == tag && "${GITHUB_REF_NAME#v}" == 1.* ]]; then
+            test "${GITHUB_REF_NAME#v}" = "$version"
+          fi
+          archive="$RUNNER_TEMP/kafka_client.tar.gz"
+          python3 tool/check_release_payload.py --version "$version" --write-archive "$archive"
+          python3 tool/check_release_payload.py --version "$version" --archive "$archive"
+          sha256sum "$archive" > .dart_tool/ci/candidate.sha256
       - name: Run ordinary native Dart regressions
         id: tests
         run: |
@@ -74,7 +92,7 @@ jobs:
 
   fixture-runner-regressions:
     name: Fixture-runner Python regressions (no brokers)
-    runs-on: ubuntu-22.04
+    runs-on: ubuntu-24.04
     timeout-minutes: 5
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2

@@ -1,0 +1,105 @@
+name: Native Kafka qualification
+
+'on':
+  pull_request:
+  merge_group:
+  workflow_dispatch:
+  push:
+    # Qualify this candidate before the workflow lands on the default branch.
+    branches: ['release/1.0.0-rc.1']
+    tags: ['v1.*', '1.*']
+
+permissions:
+  contents: read
+
+defaults:
+  run:
+    shell: bash
+
+jobs:
+  kafka:
+    name: Kafka 4.0.2 / Dart ${{ matrix.sdk }} / ${{ matrix.profile }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 55
+    strategy:
+      fail-fast: false
+      matrix:
+        sdk: ['3.2.6', '3.12.0']
+        profile: ${{ fromJSON((github.event_name == 'pull_request' || github.event_name == 'merge_group') && '["smoke"]' || '["smoke","checkpoints","runtime","failover","faults","soak","subscription","offsets"]') }}
+        exclude:
+          - sdk: '3.2.6'
+            profile: offsets
+    env:
+      SDK: ${{ matrix.sdk }}
+      PROFILE: ${{ matrix.profile }}
+      KAFKA_VERSION: '4.0.2'
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683 # v4.2.2
+        with:
+          persist-credentials: false
+      - uses: dart-lang/setup-dart@6afc89df92d6eb3834022f73cd65adc8cdfcb92d # v1
+        with:
+          sdk: ${{ matrix.sdk }}
+          architecture: x64
+      - name: Select OpenJDK 21 and restore locked dependencies
+        run: |
+          echo "JAVA_HOME=${JAVA_HOME_21_X64:?}" >> "$GITHUB_ENV"
+          echo "$JAVA_HOME_21_X64/bin" >> "$GITHUB_PATH"
+          "$JAVA_HOME_21_X64/bin/java" -version
+          "$JAVA_HOME_21_X64/bin/javac" -version | grep '^javac 21\.'
+          dart --version
+          cp ".github/ci/dependencies/dart-$SDK.lock" pubspec.lock
+          dart pub get --enforce-lockfile
+          cmp ".github/ci/dependencies/dart-$SDK.lock" pubspec.lock
+      - name: Verify Apache Kafka 4.0.2 before extraction
+        working-directory: ${{ runner.temp }}
+        run: |
+          curl --fail --silent --show-error --retry 3 --location --proto '=https' \
+            https://archive.apache.org/dist/kafka/4.0.2/kafka_2.13-4.0.2.tgz -o kafka.tgz
+          echo 'b854b5ee761f04f8bd27f18576590cd54f4890d5dc103818f3db23c1a5b04de27f8465d4042f7cdf463dbfa6f149dafca92b60f56b5e2136861cf8d766f1a56b  kafka.tgz' | sha512sum --check -
+          tar -xzf kafka.tgz
+          echo "KAFKA_HOME=$RUNNER_TEMP/kafka_2.13-4.0.2" >> "$GITHUB_ENV"
+          mkdir native-evidence
+      - name: Compile Java helpers from the candidate archive
+        if: matrix.profile == 'runtime' && matrix.sdk == '3.12.0'
+        run: |
+          version="$(awk '$1=="version:" { print $2 }' pubspec.yaml)"
+          archive="$RUNNER_TEMP/kafka_client.tar.gz"
+          python3 tool/check_release_payload.py --version "$version" --write-archive "$archive"
+          candidate="$(mktemp -d)"
+          tar -xzf "$archive" -C "$candidate"
+          "$JAVA_HOME/bin/javac" -proc:none -cp "$KAFKA_HOME/libs/*" -d "$(mktemp -d)" \
+            "$candidate"/tool/transaction_offset_probe/*.java "$candidate"/tool/*.java
+      - name: Run real brokers and verify results and cleanup
+        run: python3 tool/run_native_qualification.py "$PROFILE" --output "$RUNNER_TEMP/native-evidence/result.json"
+      - name: Check TLS boundaries
+        if: matrix.profile == 'smoke'
+        run: |
+          bash tool/check_boundaries.sh tls
+          echo '{"tls_boundaries":"passed"}' > "$RUNNER_TEMP/native-evidence/tls.json"
+      - name: Verify source and dependency identity
+        run: |
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          git diff --exit-code --quiet HEAD --
+          cmp ".github/ci/dependencies/dart-$SDK.lock" pubspec.lock
+          test -s "$RUNNER_TEMP/native-evidence/result.json"
+      - name: Retain only successful qualification summaries
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4.6.2
+        with:
+          name: kafka-4.0.2-${{ matrix.sdk }}-${{ matrix.profile }}-${{ github.sha }}
+          path: |
+            ${{ runner.temp }}/native-evidence/result.json
+            ${{ runner.temp }}/native-evidence/tls.json
+          if-no-files-found: error
+          retention-days: 30
+
+  qualification:
+    name: Required Kafka checks
+    runs-on: ubuntu-24.04
+    needs: kafka
+    if: always()
+    steps:
+      - name: Require all selected matrix jobs
+        env:
+          RESULT: ${{ needs.kafka.result }}
+        run: test "$RESULT" = success

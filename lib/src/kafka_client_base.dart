@@ -26,7 +26,7 @@ import 'group_offsets.dart';
 import 'group_offsets_protocol.dart';
 import 'list_offsets.dart';
 
-/// Experimental native Kafka client with validated TLS and optional PLAIN SASL.
+/// Native Kafka client with validated TLS and optional PLAIN SASL.
 /// TLS is never downgraded and SASL credentials are never sent without TLS.
 class KafkaClient {
   /// Immutable bootstrap endpoints; discovered leader endpoints share security settings.
@@ -172,7 +172,7 @@ class KafkaClient {
     }
   }
 
-  /// Low-level single-use request. No automatic retries or leader discovery.
+  /// Experimental low-level single-use request. No retries or leader discovery.
   /// `acks=0` means local flush only. Canceling cannot retract sent records.
   Future<dynamic> send(KafkaRequest request,
           {Broker? broker, KafkaCancellationToken? cancellationToken}) =>

@@ -1,4 +1,7 @@
-/// Experimental native Dart Kafka APIs with explicit partitions and offsets.
+/// Native Dart Kafka client with explicit partitions and offsets.
+///
+/// This is the proposed v1 entry point. The raw [KafkaClient.send] protocol
+/// interface and the separate classic-group library remain experimental.
 ///
 /// The core client supports plaintext or validated TLS, optional SASL PLAIN over
 /// TLS, uncompressed magic-2 records, and read-uncommitted consumption. Explicit

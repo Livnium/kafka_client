@@ -1,79 +1,64 @@
 # Native v1 scope and release gates
 
-This is a proposed boundary for a narrowly scoped native v1, not a declaration
-that v1 is ready or a new maintainer support commitment. The `kafka_client`
-0.1.2 release candidate remains experimental and contains the native hardening
-described below. Its version does not prove publication or extend historical
-qualification to the final release bytes.
+**Candidate 1.0.0-rc.1** targets native Dart on Linux x64 with Kafka 4.0.2.
+Use this document for the compatibility decisions and the
+[qualification guide](NATIVE_QUALIFICATION.md) for the runnable checks.
+Release approval and a stable support commitment are still pending.
 
-## Boundary to approve before selecting a v1 version
+## Candidate contract
 
-- Native Dart VM networking on an explicitly selected OS/architecture and SDK
-  matrix. Current candidate evidence is Linux x64; other deployment targets
-  need their own qualification if promised.
-- Exact broker versions and executed coverage, rather than all Kafka 4.x.
-  [The recorded six-version matrix](BROKER_QUALIFICATION.md) contains 72
-  single-node core/secure Dart cases per exact version on Dart 3.12.0 for
-  `6f828d3`. Later `0d0c800` has only the separate 4.0.0/4.4.0 representative
-  checks recorded there. [Additional observations](QUALIFICATION_OBSERVATIONS.md)
-  distinguish `a9c5d12` faults/endurance, `39a02aa` ListOffsets comparisons and
-  `4701dd6` missing-position policy cases. None extends every operational or
-  failure-mode claim to those versions or to newer source.
-- Plaintext or strictly verified server TLS, optional SASL PLAIN over TLS,
-  uncompressed magic-2 records, read-uncommitted Fetch, explicit partitions and
-  offsets, explicit earliest/latest lookup, manual broker checkpoints and the
-  documented bounded classic-group APIs. Public API compatibility, defaults and experimental group status need
-  an explicit maintainer decision before a stable version promise.
-- Preserve no automatic Produce/commit replay, visible partial/unknown commit
-  outcomes, fail-closed authentication/trust handling and application-owned
-  external-effect safety. See [the reliability contract](RELIABILITY_CONTRACT.md).
-- Preserve current phase deadlines and documented shutdown semantics unless a
-  different operation-wide cancellation/deadline contract is deliberately
-  implemented and tested. A callback that never settles can keep managed
-  shutdown pending; `Future.timeout` does not cancel its work.
+| Area | Included in the proposed stable surface |
+| --- | --- |
+| Runtime | Dart VM on Linux x64. Test Dart 3.2.6 and 3.12.0. Keep the SDK constraint `^3.2.6`. |
+| Broker | Apache Kafka 4.0.2. The local release jobs use disposable single-node and replicated three-node fixtures. |
+| Public API | High-level `kafka_client.dart` methods and their record, result, error and configuration types. Check the [API baseline](API_COMPATIBILITY.md) on both SDKs. |
+| Reads | Explicit partitions, uncompressed magic-2 records, read-uncommitted Fetch, earliest/latest lookups and single-listener subscriptions with application-owned positions. |
+| Writes | One Produce attempt after routing, default `acks=1`. A missing response can leave a write uncertain. No automatic replay. |
+| Checkpoints | Manual broker-stored next offsets with an application-coordinated single writer. Stable reads and bounded unstable-offset retries require separate opt-ins. A partial or unknown commit is visible to the caller. |
+| Security | Plaintext on trusted networks or verified server TLS. SASL PLAIN requires TLS. A failed handshake ends discovery by default, including when the first listener accepts TCP and then closes. |
+| Timeouts and shutdown | Per-phase deadlines. The stable-offset retry policy has its own overall deadline. Canceling a subscription stops new Fetch work and awaits the current Fetch. Await intended writes before closing. |
 
-## Concrete gates before a dependable native v1 claim
+The raw `send` interface and additional declarations in `kafka_protocol.dart`
+and `kafka_group.dart` remain experimental. Their signatures can change.
+Consumer-group callbacks and external effects remain application-owned.
+Keep client identities, TLS bootstrap fallback and TLS Fetch recovery opt-in
+and experimental. A replacement endpoint must pass the same strict trust and
+hostname checks. The default fail-fast outcome is part of the contract.
+See [the TLS limit](TLS_BOOTSTRAP_LIMIT.md), [subscription recovery](SUBSCRIPTION_RELIABILITY.md)
+and [the reliability contract](RELIABILITY_CONTRACT.md).
 
-- [ ] Approve the boundary above, supported targets, exact broker scope, public
-  API/default policy and whether optional group APIs remain experimental.
-- [ ] Freeze the release candidate and retain its exact source identity,
-  dependencies, SDK/runtime identities and verified broker distributions.
-  Publishable descriptions must distinguish historical and final-source tests.
-- [ ] Run formatting, analyzer, full Dart regressions and fixture-runner Python
-  regressions on the selected SDKs. The pre-response-hardening `6f828d3`
-  library/test snapshot passed 1,058 tests with 360 external-fixture skips on
-  each of 3.2.6 and 3.12.0;
-  skipped cases need their named fixtures, not a blanket pass label.
-- [ ] Refresh final-source plaintext and secure Java interoperability plus
-  the selected operational, subscription, managed-group, stable-offset and
-  transaction-boundary fixtures. Rerun replicated leader/coordinator loss,
-  restart, proxy-fault overlap, cancellation and repeated cleanup where those
-  behaviors are in the support promise. A six-version smoke matrix is not this
-  complete gate. Document exclusions instead of extrapolating.
-- [ ] Agree and execute repeated, varied sustained workloads with explicit
-  payload/offset correctness, bounded counters, memory/disk observations and
-  owned cleanup criteria. Keep the historical minimum-SDK RSS failure and
-  subsequent controlled passes visible. One 30-minute pass is not a leak or
-  capacity guarantee. The `a9c5d12` paced subscription pass is a distinct profile;
-  its concurrent four-worker soak remains resource-stopped/incomplete. See
-  [operational readiness](V1_READINESS.md).
-- [ ] Qualify independent-host failure domains and realistic constrained
-  network/resource conditions before making broad deployment/failover claims.
-  If the release remains limited to local-test evidence, state that limit and
-  do not describe it as general production qualification.
-- [ ] Refresh native executable/secure-example checks for the final source on
-  every promised target and runtime form. Qualify actual packaged Flutter apps
-  and OS lifecycle/trust behavior only if those are in the release promise.
-  A Linux headless engine smoke does not qualify mobile or desktop apps.
-- [ ] Put the selected fixtures and result/cleanup checks in the maintainer's
-  actual CI and establish how required gates are enforced. An
-  [ordinary native CI baseline](NATIVE_CI.md) is defined for the two tested SDKs;
-  it discloses fixture skips and does not run real brokers. Remote workflow
-  success, CI account setup and required-check enforcement are not established
-  by adding the workflow files.
-- [ ] Complete the [next-release payload checklist](RELEASING.md), review
-  documentation and license/notices, choose the next version, then obtain
-  explicit authorization for external validation and publication.
+The [six-version results](BROKER_QUALIFICATION.md) and
+[later observations](QUALIFICATION_OBSERVATIONS.md) are historical evidence.
+A wider broker, platform or availability claim requires its own qualification.
+Local process and proxy tests share one host. There is no guarantee of
+cross-host resilience, throughput, permanent delivery, automatic recovery
+from every fault or exactly-once side effects.
+
+## Promotion checklist
+
+Run these checks on the exact revision selected for release. Preserve the
+results and exclusions with that revision. Changing package metadata creates
+a new candidate and calls for a fresh payload check.
+
+- [ ] Confirm the target and API contract above. Review the public diff, wire
+  defaults, compatibility notes and the implications of opt-in policies.
+- [ ] Freeze the source, SDK locks and verified Kafka distribution. Record all
+  identities and retain the [native CI](NATIVE_CI.md) results, including the
+  external cases skipped in the ordinary suite.
+- [ ] Pass the full [Kafka workflow](NATIVE_QUALIFICATION.md) on the selected
+  revision, including Java interoperability, failure recovery, offset visibility,
+  exact test counts and fixture cleanup. Keep the expected terminal TLS result
+  separate from explicit recovery.
+- [ ] Verify both 30-minute profiles on both SDKs. Require correct record and
+  offset coverage and settled counters. Repeat when changing runtime or
+  workload assumptions. Keep the [earlier guard stops](V1_READINESS.md)
+  visible alongside any later successes.
+- [ ] Run the secure example from source and native binaries for each selected
+  SDK. Validate trust, hostname and credential rejection. Additional runtime
+  forms or independent hosts require separate tests before including them.
+- [ ] Confirm repository enforcement and retain the remote CI results.
+  [Review the archive](PAYLOAD_CHECK.md), documentation and license notices,
+  then complete the [release checklist](RELEASING.md) before publication.
 
 ## Deferred features, not mandatory additions for the boundary above
 
@@ -118,14 +103,4 @@ PKI lifecycle, failover or endurance, or make the stock grace fixture mTLS-aware
 Strict-default TLS termination during some failover sequences is a documented
 availability limit, not a claim that transparent failover passed. Default-off
 bootstrap/Fetch/coordinator recovery policies have narrower, separate contracts.
-Maintainers may keep these policies explicit rather than broaden defaults;
-test the selected policy and report terminal versus recovered results separately.
-
-## Planning and uncertainty
-
-The evidence does not establish a defensible v1 completion date. The recorded
-pre-response-hardening Dart suites each took about 40–43 seconds, excluding
-environment setup and all skipped external fixtures. That timing cannot estimate the remaining integration,
-CI, deployment, sustained-observation or failure-diagnosis work. Define the scope
-and acceptance workloads first, then estimate engineering effort separately from
-elapsed observation time. Passing a rerun does not explain a historical failure.
+The candidate keeps these policies explicit and tests terminal and recovered outcomes separately.
