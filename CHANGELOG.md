@@ -1,3 +1,8 @@
+## 1.0.2
+
+- Add a live Native Dart CI badge to the README that links to workflow runs
+  on the main branch. Client code and dependencies are unchanged.
+
 ## 1.0.1
 
 - Add a README quickstart that installs the package, writes a record and

@@ -7,7 +7,7 @@ The published package omits these files and the CI dependency snapshots.
 Supply the expected version independently of the pubspec.
 
 ```sh
-python3 tool/check_release_payload.py --version 1.0.1
+python3 tool/check_release_payload.py --version 1.0.2
 ```
 
 The checker uses `dart pub --no-color publish --dry-run --skip-validation`
@@ -27,10 +27,10 @@ credential artifacts. Review every shipped path and run the analyzer separately.
 
 ```sh
 review=$(mktemp -d)
-archive="$review/kafka_client-1.0.1.tar.gz"
-python3 tool/check_release_payload.py --version 1.0.1 --write-archive "$archive"
+archive="$review/kafka_client-1.0.2.tar.gz"
+python3 tool/check_release_payload.py --version 1.0.2 --write-archive "$archive"
 tar -tzf "$archive"
-python3 tool/check_release_payload.py --version 1.0.1 --archive "$archive"
+python3 tool/check_release_payload.py --version 1.0.2 --archive "$archive"
 ```
 
 `--write-archive` creates a new local copy from the selected files and checks it

@@ -8,7 +8,7 @@ has no runtime package dependencies.
 
 [pub.dev](https://pub.dev/packages/kafka_client) · [API reference](https://pub.dev/documentation/kafka_client/latest/) · [Examples](https://github.com/Livnium/kafka_client/tree/v1.0.0/example) · [Report an issue](https://github.com/Livnium/kafka_client/issues)
 
-**Version 1.0.1** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
+**Version 1.0.2** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
 tested Dart SDKs are 3.2.6 and 3.12.0. The package declares `^3.2.6`.
 This documentation update keeps the client code and examples from 1.0.0.
 The [v1 support contract](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_V1_SCOPE.md)
