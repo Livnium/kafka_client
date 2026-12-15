@@ -1,5 +1,7 @@
 # kafka_client for native Dart
 
+[![Native Dart CI on main](https://github.com/Livnium/kafka_client/actions/workflows/native-ci.yml/badge.svg?branch=main)](https://github.com/Livnium/kafka_client/actions/workflows/native-ci.yml?query=branch%3Amain)
+
 Produce and fetch Apache Kafka records, subscribe to specific partitions and
 save the next offset on the broker. The client uses native Dart sockets and
 has no runtime package dependencies.
