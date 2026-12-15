@@ -6,15 +6,15 @@
 directly to brokers over `dart:io` sockets. It has **zero runtime package
 dependencies** and requires no FFI, JVM or proxy on the client side.
 
-Produce and fetch records, subscribe to specific partitions and save the
-next offset on the broker.
+Produce and fetch records, subscribe to explicit partitions one record or
+one batch at a time, and save the next offset on the broker.
 
 [pub.dev](https://pub.dev/packages/kafka_client) · [API reference](https://pub.dev/documentation/kafka_client/latest/) · [Examples](https://github.com/Livnium/kafka_client/tree/v1.0.0/example) · [Report an issue](https://github.com/Livnium/kafka_client/issues)
 
-**Version 1.0.4** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
+**Version 1.1.0** targets the Dart VM on Linux x64 with Kafka 4.0.2. The
 tested Dart SDKs are 3.2.6 and 3.12.0. The package declares `^3.2.6`.
-This release speeds up record encoding and decoding and reduces metadata
-requests for repeated writes to the same partition.
+Use [`subscribeBatches()`](#process-a-batch-at-a-time) to process a list of
+records and save one checkpoint per batch.
 The [v1 support contract](https://github.com/Livnium/kafka_client/blob/v1.0.0/doc/NATIVE_V1_SCOPE.md)
 defines the stable API and the limits of that testing.
 
@@ -185,6 +185,36 @@ the stream. The [subscription example](https://github.com/Livnium/kafka_client/b
 writes one record, reads it and shows the next offset in memory. To try it
 from the repository root with the topic above, run
 `KAFKA_TOPIC=dart-example dart run example/subscribe_example.dart`.
+
+### Process a batch at a time
+
+`subscribeBatches()` takes the same arguments as `subscribe()`. It emits one
+`KafkaTopicBatch` for each partition Fetch that returns visible records.
+You can loop over the unmodifiable `batch.records` list synchronously or
+send the whole list to a bulk writer.
+
+```dart
+import 'package:kafka_client/kafka_client.dart';
+
+Future<void> consumeBatches(
+  KafkaClient client,
+  String topic,
+  Map<int, int> savedNextOffsets,
+  Future<void> Function(List<KafkaRecord>) process,
+  Future<void> Function(String, int, int) saveNextOffset,
+) async {
+  final batches = client.subscribeBatches(topic, startOffsets: savedNextOffsets);
+  await for (final batch in batches) {
+    await process(batch.records);
+    await saveNextOffset(batch.topic, batch.partition, batch.nextOffset);
+  }
+}
+```
+
+One Fetch can contain several producer batches. `maxBytes` is a soft limit.
+Save `nextOffset` only after the entire batch succeeds. It accounts for gaps
+and filtered control records. If processing fails partway through, restarting
+from the previous checkpoint can replay records.
 
 ## Explicit broker-stored checkpoints
 

@@ -49,6 +49,6 @@ export 'src/reliability.dart'
         KafkaCancelledException,
         KafkaCancellationToken;
 
-export 'src/topic_subscription.dart' show KafkaTopicRecord;
+export 'src/topic_subscription.dart' show KafkaTopicRecord, KafkaTopicBatch;
 export 'src/group_offsets.dart'
     show KafkaCommittedOffset, KafkaOffsetCommitException;

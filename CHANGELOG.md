@@ -1,3 +1,14 @@
+## 1.1.0
+
+- Add `KafkaClient.subscribeBatches()` for explicit partitions. Each Fetch
+  with visible records emits one `KafkaTopicBatch` containing the topic,
+  partition, an unmodifiable list of records and the next offset.
+- Save `batch.nextOffset` after processing the entire batch. This accounts
+  for gaps in offsets and filtered control records. Existing `subscribe()`
+  calls keep their per-record delivery and defaults.
+- If you implement `KafkaClient` directly, add the new method or regenerate
+  your mocks. Subclasses inherit the method.
+
 ## 1.0.4
 
 - Speed up CRC32C checks and variable-length integer encoding in pure Dart.

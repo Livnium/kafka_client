@@ -57,6 +57,7 @@ class KafkaClient
   Future<void> close()
   Future<void> commitOffsets(String groupId, String topic, {required Map<int, int> nextOffsets, String? metadata})
   KafkaClient({required List<Broker> brokers, this.requestTimeout = const Duration(seconds: 10), this.connectionTimeout = const Duration(seconds: 5), this.maxFrameBytes = 16 * 1024 * 1024, this.tls, this.allowTlsBootstrapFallback = false, this.tlsFetchRecovery, this.sasl, this.maxInFlightRequests = 100, this.maxConnections = 8, this.maxPendingRequestBytes = 32 * 1024 * 1024, this.maxBufferedResponseBytes = 32 * 1024 * 1024, this.maxReadRetries = 2, this.retryBaseDelay = const Duration(milliseconds: 50)})
+  Stream<KafkaTopicBatch> subscribeBatches(String topic, {required Map<int, int> startOffsets, Duration pollInterval = const Duration(milliseconds: 100), Duration retryDelay = const Duration(milliseconds: 500), int maxWaitMs = 100, int maxBytes = 1048576})
   Stream<KafkaTopicRecord> subscribe(String topic, {required Map<int, int> startOffsets, Duration pollInterval = const Duration(milliseconds: 100), Duration retryDelay = const Duration(milliseconds: 500), int maxWaitMs = 100, int maxBytes = 1048576})
   final Duration connectionTimeout;
   final Duration requestTimeout;
@@ -139,6 +140,11 @@ final class KafkaTlsFetchRecovery
   final Duration retryDelay;
   final Duration window;
   final int maxAttempts;
+class KafkaTopicBatch
+  final List<KafkaRecord> records;
+  final String topic;
+  final int nextOffset;
+  final int partition;
 class KafkaTopicRecord
   const KafkaTopicRecord(this.topic, this.partition, this.record)
   final KafkaRecord record;

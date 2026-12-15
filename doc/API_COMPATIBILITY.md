@@ -32,3 +32,11 @@ without resolving imports, evaluating constants or checking method bodies.
 A positional parameter rename can trigger review even when calls still compile.
 A behavioral change can pass this check. Keep analyzer, consumer examples,
 regressions and real-broker tests in the [release gates](NATIVE_V1_SCOPE.md).
+
+## Batch subscription compatibility in 1.1.0
+
+Existing `subscribe` calls keep their signature, defaults and per-record
+delivery. To opt into `subscribeBatches`, process `batch.records` and save
+`batch.nextOffset` after the full list succeeds. Classes that directly
+implement `KafkaClient` must implement the new method or regenerate their
+mocks. Subclasses inherit it.

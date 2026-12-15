@@ -19,11 +19,50 @@ class KafkaTopicRecord {
   int get offset => record.offset;
 }
 
+/// Visible records from one partition in one validated Fetch response.
+///
+/// A delivery can span multiple Kafka wire batches. Empty responses and
+/// control-only batches never produce an event.
+class KafkaTopicBatch {
+  /// Topic selected by the subscription.
+  final String topic;
+
+  /// Partition shared by every record in this event.
+  final int partition;
+
+  /// Nonempty, unmodifiable records in ascending offset order.
+  final List<KafkaRecord> records;
+
+  /// Resume position after every fully validated batch in this response.
+  ///
+  /// Compaction and control records can put this beyond the last visible
+  /// offset plus one. Save it only after processing the entire event.
+  final int nextOffset;
+
+  KafkaTopicBatch._(
+      this.topic, this.partition, List<KafkaRecord> records, this.nextOffset)
+      : records = List.unmodifiable(records);
+}
+
+// Both delivery modes use the same cursor, validation and cancellation rules.
+// The record stream creates wrappers lazily. The batch stream skips them.
+typedef SubscriptionEvents<T> = Iterable<T> Function(
+    String topic, int partition, List<KafkaRecord> records, int nextOffset);
+
+Iterable<KafkaTopicRecord> recordEvents(String topic, int partition,
+        List<KafkaRecord> records, int nextOffset) =>
+    records.map((record) => KafkaTopicRecord(topic, partition, record));
+
+Iterable<KafkaTopicBatch> batchEvents(String topic, int partition,
+        List<KafkaRecord> records, int nextOffset) =>
+    [KafkaTopicBatch._(topic, partition, records, nextOffset)];
+
 /// Package-internal, single-listener polling engine.
 ///
 /// Cancellation stops admission, but waits for an admitted fetch to settle. It
 /// never closes a shared client or attempts to cancel its transport requests.
-class TopicSubscriptionController {
+class TopicSubscriptionController<T> {
+  final SubscriptionEvents<T> _events;
   final String topic;
   final Map<int, int> _cursors;
   final Future<FetchResponse> Function(int partition, int offset) _fetch;
@@ -35,13 +74,14 @@ class TopicSubscriptionController {
   final Duration retryDelay;
   final CloseWaitGroup _waits = CloseWaitGroup();
   final Completer<void> _finished = Completer<void>();
-  late final StreamController<KafkaTopicRecord> _controller;
+  late final StreamController<T> _controller;
   Completer<void>? _resumed;
   bool _started = false;
   bool _stopped = false;
 
   TopicSubscriptionController({
     required this.topic,
+    required SubscriptionEvents<T> events,
     required Map<int, int> startOffsets,
     required Future<FetchResponse> Function(int partition, int offset) fetch,
     required bool Function(Object error) isRetryable,
@@ -50,7 +90,8 @@ class TopicSubscriptionController {
     required void Function() onFinish,
     required this.pollInterval,
     required this.retryDelay,
-  })  : _cursors = Map<int, int>.of(startOffsets),
+  })  : _events = events,
+        _cursors = Map<int, int>.of(startOffsets),
         _fetch = fetch,
         _isRetryable = isRetryable,
         _isClientClosed = isClientClosed,
@@ -62,14 +103,14 @@ class TopicSubscriptionController {
       throw ArgumentError(
           'Partitions and positive polling delays are required');
     }
-    _controller = StreamController<KafkaTopicRecord>(
+    _controller = StreamController<T>(
       onListen: _listen,
       onResume: _resume,
       onCancel: stop,
     );
   }
 
-  Stream<KafkaTopicRecord> get stream => _controller.stream;
+  Stream<T> get stream => _controller.stream;
 
   bool get _active => !_stopped && !_isClientClosed();
 
@@ -183,20 +224,26 @@ class TopicSubscriptionController {
           throw const FormatException(
               'Subscription next offset overflows int64');
         }
-        for (final record in result.records) {
-          do {
-            await _ready();
-          } while (_active && _controller.isPaused);
-          if (!_active) break;
-          assert(!_controller.isPaused,
-              'Record admission must not occur while the stream is paused');
-          _controller.add(KafkaTopicRecord(topic, partition, record));
-          // One event turn per record lets pause/cancel affect admission. Async
-          // listener callbacks are not awaited and do not imply acknowledgments.
-          await _waits.wait(Duration.zero);
+        if (end != null) {
+          final nextOffset = end + 1;
+          if (result.records.isNotEmpty) {
+            for (final event
+                in _events(topic, partition, result.records, nextOffset)) {
+              do {
+                await _ready();
+              } while (_active && _controller.isPaused);
+              if (!_active) break;
+              assert(!_controller.isPaused,
+                  'Event admission must not occur while the stream is paused');
+              _controller.add(event);
+              // Give the listener a chance to pause or cancel before the next
+              // event or Fetch. This is not a processing acknowledgement.
+              await _waits.wait(Duration.zero);
+            }
+            if (!_active) break;
+          }
+          _cursors[partition] = nextOffset;
         }
-        if (!_active) break;
-        if (end != null) _cursors[partition] = end + 1;
         index = (index + 1) % partitions.length;
         // A high watermark alone never advances a cursor. Empty polls back off.
         final throttle = Duration(milliseconds: response.throttleTimeMs);

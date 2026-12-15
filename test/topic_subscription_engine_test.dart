@@ -29,7 +29,7 @@ Future<void> until(bool Function() condition) async {
   }
 }
 
-TopicSubscriptionController engine(
+TopicSubscriptionController<KafkaTopicRecord> engine(
         Future<FetchResponse> Function(int, int) fetch,
         {Map<int, int> offsets = const {0: 0},
         bool Function(Object)? retry,
@@ -39,6 +39,7 @@ TopicSubscriptionController engine(
         Duration poll = const Duration(milliseconds: 1),
         Duration retryDelay = const Duration(milliseconds: 1)}) =>
     TopicSubscriptionController(
+        events: recordEvents,
         topic: 'events',
         startOffsets: offsets,
         fetch: fetch,

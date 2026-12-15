@@ -90,7 +90,7 @@ class KafkaClient {
   final Expando<bool> _sentRequests = Expando<bool>('sent Kafka requests');
   final Random _jitter = Random();
   final CloseWaitGroup _retryWaits = CloseWaitGroup();
-  final Set<TopicSubscriptionController> _subscriptions = {};
+  final Set<TopicSubscriptionController<Object>> _subscriptions = {};
   final Set<_StableOffsetScope> _stableScopes = {};
   int _stableSequence = 0;
   bool _closed = false;
@@ -1563,11 +1563,49 @@ class KafkaClient {
   /// must be between one millisecond and one minute. Other scalar bounds match
   /// [fetch]. Valid calls on a closed client produce a StateError stream.
   Stream<KafkaTopicRecord> subscribe(String topic,
+          {required Map<int, int> startOffsets,
+          Duration pollInterval = const Duration(milliseconds: 100),
+          Duration retryDelay = const Duration(milliseconds: 500),
+          int maxWaitMs = 100,
+          int maxBytes = 1048576}) =>
+      _subscribe(recordEvents, topic,
+          startOffsets: startOffsets,
+          pollInterval: pollInterval,
+          retryDelay: retryDelay,
+          maxWaitMs: maxWaitMs,
+          maxBytes: maxBytes);
+
+  /// Reads explicit partitions like [subscribe], delivering one event per
+  /// nonempty partition Fetch instead of one event per record.
+  ///
+  /// Each [KafkaTopicBatch] can span several Kafka wire batches. [maxBytes]
+  /// is a soft Fetch limit. Delivery does not wait for a batch to fill.
+  /// Iterate over [KafkaTopicBatch.records] synchronously and save
+  /// [KafkaTopicBatch.nextOffset] only after the whole event succeeds.
+  ///
+  /// This single-listener stream has the same inclusive [startOffsets],
+  /// validation, retry, pause and cancellation behavior as [subscribe].
+  /// It does not join a consumer group or commit offsets automatically.
+  Stream<KafkaTopicBatch> subscribeBatches(String topic,
+          {required Map<int, int> startOffsets,
+          Duration pollInterval = const Duration(milliseconds: 100),
+          Duration retryDelay = const Duration(milliseconds: 500),
+          int maxWaitMs = 100,
+          int maxBytes = 1048576}) =>
+      _subscribe(batchEvents, topic,
+          startOffsets: startOffsets,
+          pollInterval: pollInterval,
+          retryDelay: retryDelay,
+          maxWaitMs: maxWaitMs,
+          maxBytes: maxBytes);
+
+  Stream<T> _subscribe<T extends Object>(
+      SubscriptionEvents<T> events, String topic,
       {required Map<int, int> startOffsets,
-      Duration pollInterval = const Duration(milliseconds: 100),
-      Duration retryDelay = const Duration(milliseconds: 500),
-      int maxWaitMs = 100,
-      int maxBytes = 1048576}) {
+      required Duration pollInterval,
+      required Duration retryDelay,
+      required int maxWaitMs,
+      required int maxBytes}) {
     if (topic.isEmpty ||
         startOffsets.isEmpty ||
         startOffsets.entries.any((entry) =>
@@ -1585,8 +1623,9 @@ class KafkaClient {
     if (_closed) {
       return Stream.error(StateError('KafkaClient is closed'));
     }
-    late TopicSubscriptionController subscription;
-    subscription = TopicSubscriptionController(
+    late TopicSubscriptionController<T> subscription;
+    subscription = TopicSubscriptionController<T>(
+        events: events,
         topic: topic,
         startOffsets: Map<int, int>.unmodifiable(startOffsets),
         fetch: (partition, offset) => fetch(topic,

@@ -1,9 +1,9 @@
 # Explicit topic subscriptions
 
-`KafkaClient.subscribe` adds a native Dart, single-listener stream over the
-existing high-level Fetch API. It reads one topic and an explicit, fixed set of
-partitions. It is experimental and uncoordinated: this is not a consumer-group
-implementation or a complete consumer position-management API.
+`KafkaClient.subscribe` and `KafkaClient.subscribeBatches` each return a
+single-listener stream over the high-level Fetch API. Both read one topic
+and a fixed set of partitions. The application manages partition ownership
+and checkpoints. Neither method joins a consumer group.
 
 The client still requires native `dart:io` sockets. This feature does not expand
 the broker, SDK or operating-system compatibility claims in the README.
@@ -21,11 +21,14 @@ Stream<KafkaTopicRecord> subscribe(
 });
 ```
 
+`subscribeBatches` takes the same parameters and defaults and returns a
+`Stream<KafkaTopicBatch>`.
+
 - `startOffsets` maps a partition number to its **inclusive absolute starting
   offset**. For example, `{0: 120, 2: 85}` selects only partitions 0 and 2, starting
   their reads at offsets 120 and 85 respectively. Those are example positions,
   not a way to discover the start of either partition.
-- The map is copied when `subscribe` is called. Later changes to the caller's map
+- The map is copied when either method is called. Later changes to the caller's map
   do not change the subscription. Newly added topic partitions are not picked up.
 - There is no default offset. Literal `0` means offset zero, not "earliest retained
   record". Negative earliest/latest sentinels are not accepted. Supply positions
@@ -52,12 +55,20 @@ call on a closed client returns a stream that reports `StateError`. A stream
 created while open but first listened to after client close also reports an
 error without starting Fetch work.
 
-The stream emits `KafkaTopicRecord` values with:
+`subscribe` emits `KafkaTopicRecord` values with:
 
 - `topic`: the selected topic name.
 - `partition`: the partition number.
 - `record`: the decoded `KafkaRecord`, including bytes, headers and timestamp.
 - `offset`: a convenience getter for `record.offset`, an absolute log offset.
+
+`subscribeBatches` emits one event per partition Fetch with visible records.
+Each event has a `topic`, a `partition`, an unmodifiable `records` list in
+offset order and a `nextOffset` for resuming after the entire event. One event
+may contain several Kafka wire batches. The client adds no extra wait to fill
+an event. Empty and control-only results produce no event. Save `nextOffset`
+after processing every record in the list. It includes progress through
+compacted and control batches at the end of the response.
 
 Keys and values remain bytes; a null value is a tombstone, distinct from an empty
 value. Records are read-uncommitted, with no transactional visibility guarantee.
@@ -141,10 +152,11 @@ callback passed directly to `listen` is not awaited by Dart's stream machinery
 and does **not** apply processing backpressure. It can launch overlapping work
 even though the subscription has only one Fetch in flight.
 
-Pausing stops admission of further subscription Fetch calls and record events.
+Pausing stops admission of further subscription Fetch calls and stream events.
 An already admitted Fetch is allowed to settle under its existing policy,
 including any internal read retries. Its decoded response may remain retained
-while paused. The pump checks for pause/cancellation between records. Wire-buffer
+while paused. The pump checks for pause and cancellation between events.
+Once a batch is delivered, the application controls its inner loop. Wire-buffer
 budgets and the one-Fetch limit are not total decoded-heap caps; your listener can
 also retain records or create unbounded asynchronous work.
 
@@ -200,12 +212,12 @@ Separate [explicit offset APIs](GROUP_OFFSETS.md) can store/read next offsets in
 Kafka; the application must call them and supply `startOffsets` itself.
 
 Persist the next offset for each partition only after successful processing, then
-pass that map as `startOffsets` on restart. Use the actual record's absolute offset
-plus one, not a count of delivered records. Your checkpoint store must preserve
-partition identity and avoid advancing past unfinished work. A restart between
-processing and checkpoint persistence can replay records; checkpointing too early
-can skip unprocessed work. Idempotent processing or application-specific atomicity
-is needed if those outcomes matter.
+pass that map as `startOffsets` on restart. With `subscribe`, save `event.offset + 1`
+after the record succeeds. With `subscribeBatches`, save `batch.nextOffset` after
+the whole list succeeds. Counting records can give the wrong position when
+there are gaps. A failure before the checkpoint is saved can replay records.
+Checkpointing too early can skip unfinished work. Use idempotent processing or
+application-specific atomicity if those outcomes matter.
 
 This stream provides no coordinated groups, rebalancing, automatic Kafka commits,
 automatic partition discovery, ListOffsets, read-committed isolation, transactions,

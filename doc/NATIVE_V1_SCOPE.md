@@ -103,3 +103,9 @@ Strict-default TLS termination during some failover sequences is a documented
 availability limit, not a claim that transparent failover passed. Default-off
 bootstrap/Fetch/coordinator recovery policies have narrower, separate contracts.
 Version 1.0.0 keeps these policies explicit and tests terminal and recovered outcomes separately.
+
+## Optional codec experiment
+
+A future benchmark could compare a 256-entry byte lookup table with the
+current bitwise operations for extracting VarInt payload bits and checking
+the continuation bit. No release depends on this experiment.

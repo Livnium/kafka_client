@@ -243,10 +243,16 @@ void main() {
     test('closed client validates first, then returns StateError streams',
         () async {
       final beforeClose = client.subscribe('topic', startOffsets: {0: 0});
+      final batches = client.subscribeBatches('topic', startOffsets: {0: 0});
       await client.close();
       expect(() => client.subscribe('', startOffsets: {}), throwsArgumentError);
+      expect(() => client.subscribeBatches('topic', startOffsets: {}),
+          throwsArgumentError);
       await expectLater(beforeClose, emitsError(isA<StateError>()));
+      await expectLater(batches, emitsError(isA<StateError>()));
       await expectLater(client.subscribe('topic', startOffsets: {0: 0}),
+          emitsError(isA<StateError>()));
+      await expectLater(client.subscribeBatches('topic', startOffsets: {0: 0}),
           emitsError(isA<StateError>()));
       expect(client.activeSubscriptionCount, 0);
     });
@@ -288,6 +294,95 @@ void main() {
       expect(peer.fetches.single.maxBytes, 4096);
       expect(() => stream.listen((_) {}), throwsStateError);
       await _until(() => client.activeSubscriptionCount == 0);
+    });
+
+    test('subscribeBatches emits one immutable event per nonempty Fetch',
+        () async {
+      peer.onFetch = (request) {
+        switch (peer.fetches.length) {
+          case 1:
+            request.reply([], 0);
+          case 2:
+            request.reply(_batch(10, lastDelta: 4, control: true), 0);
+          case 3:
+            request.reply([
+              ..._batch(15, count: 2),
+              ..._batch(19, lastDelta: 5),
+              ..._batch(25, control: true),
+            ], 0);
+          default:
+            request.reply(_batch(request.offset), 0);
+        }
+      };
+      final Stream<KafkaTopicBatch> stream = client.subscribeBatches('topic',
+          startOffsets: {0: 10},
+          maxWaitMs: 17,
+          maxBytes: 4096,
+          pollInterval: const Duration(milliseconds: 1));
+      final events = await stream.take(2).toList().timeout(_deadline);
+      expect(peer.fetches.map((f) => f.offset), [10, 10, 15, 26]);
+      expect(peer.fetches.every((f) => f.maxWaitMs == 17 && f.maxBytes == 4096),
+          isTrue);
+      final first = events.first;
+      expect(first.topic, 'topic');
+      expect(first.partition, 0);
+      expect(first.records.map((r) => r.offset), [15, 16, 19]);
+      expect(
+          () => first.records[0] = first.records.last, throwsUnsupportedError);
+      expect(first.records.clear, throwsUnsupportedError);
+      expect(first.nextOffset, 26);
+      expect(events.last.records.single.offset, 26);
+      expect(events.last.nextOffset, 27);
+      await _until(() => client.activeSubscriptionCount == 0);
+    });
+
+    test('subscribeBatches advances sparse partition cursors independently',
+        () async {
+      peer.onFetch = (request) => request.reply(
+          _batch(request.offset, count: 2, lastDelta: request.partition + 3),
+          0);
+      final events = await client
+          .subscribeBatches('topic', startOffsets: {0: 10, 1: 100})
+          .take(4)
+          .toList()
+          .timeout(_deadline);
+      for (final (partition, start, step) in [(0, 10, 4), (1, 100, 5)]) {
+        final batches = events.where((e) => e.partition == partition);
+        expect(batches.expand((e) => e.records).map((r) => r.offset),
+            [start, start + 1, start + step, start + step + 1]);
+        expect(
+            batches.map((e) => e.nextOffset), [start + step, start + 2 * step]);
+      }
+    });
+
+    test('batch iteration pauses new Fetch work and cancels while paused',
+        () async {
+      peer.onFetch =
+          (request) => request.reply(_batch(request.offset, count: 3), 0);
+      final iterator = StreamIterator(
+          client.subscribeBatches('topic', startOffsets: {0: 20}));
+      expect(await iterator.moveNext().timeout(_deadline), isTrue);
+      expect(iterator.current.nextOffset, 23);
+      // StreamIterator pauses its subscription until the next moveNext.
+      await Future<void>.delayed(const Duration(milliseconds: 20));
+      expect(peer.fetches, hasLength(1));
+      expect(await iterator.moveNext().timeout(_deadline), isTrue);
+      expect(iterator.current.nextOffset, 26);
+      await iterator.cancel().timeout(_deadline);
+      expect(client.activeSubscriptionCount, 0);
+      expect(peer.fetches.map((f) => f.offset), [20, 23]);
+      await client.metadata({'topic'}).timeout(_deadline);
+    });
+
+    test('subscribeBatches rejects overlapping offsets before any delivery',
+        () async {
+      peer.onFetch = (request) =>
+          request.reply([..._batch(10, count: 2), ..._batch(11)], 0);
+      await expectLater(client.subscribeBatches('topic', startOffsets: {0: 10}),
+              emitsInOrder([emitsError(isA<FormatException>()), emitsDone]))
+          .timeout(_deadline);
+      expect(peer.fetches, hasLength(1));
+      expect(client.activeSubscriptionCount, 0);
     });
 
     test('two explicit partitions advance independently in partition order',
